@@ -8,5 +8,11 @@ export const SUGGESTED_MODELS_BY_PROVIDER: Record<string, string[]> = {
   openrouter: ['openrouter/free', 'meta-llama/llama-3.3-70b-instruct:free', 'google/gemini-2.5-flash'],
   cerebras: ['gpt-oss-120b', 'llama-3.3-70b', 'llama3.1-8b'],
   mistral: ['mistral-small-4', 'mistral-small-latest', 'mistral-large-latest'],
+  vultr: [
+    'deepseek-v4.1-flash-1017',
+    'llama-3.3-70b-instruct-fp8',
+    'deepseek-r1-distill-qwen-32b',
+    'qwen2.5-32b-instruct',
+  ],
   ollama: ['qwen3.5:9b', 'llama3.2:3b', 'qwen2.5:3b'],
 };

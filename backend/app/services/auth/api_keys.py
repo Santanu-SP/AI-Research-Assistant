@@ -29,6 +29,7 @@ SUPPORTED_BYOK_PROVIDERS = frozenset(
         "openai",
         "claude",
         "grok",
+        "vultr",
         "jina",
         "cloudflare",
     }
@@ -80,6 +81,12 @@ SUGGESTED_PROVIDER_MODELS: dict[str, list[str]] = {
         "mistral-small-4",
         "mistral-small-latest",
         "mistral-large-latest",
+    ],
+    "vultr": [
+        "deepseek-v4.1-flash-1017",
+        "llama-3.3-70b-instruct-fp8",
+        "deepseek-r1-distill-qwen-32b",
+        "qwen2.5-32b-instruct",
     ],
     "ollama": [
         "qwen3.5:9b",

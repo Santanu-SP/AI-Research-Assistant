@@ -36,6 +36,7 @@ PROVIDER_CREDIT_CATALOG: tuple[tuple[str, str, str, str], ...] = (
     ("openai", "OpenAI", "openai_api_key", "openai_model_name"),
     ("claude", "Claude", "claude_api_key", "claude_model_name"),
     ("grok", "Grok", "grok_api_key", "grok_model_name"),
+    ("vultr", "Vultr", "vultr_api_key", "vultr_model_name"),
 )
 
 _PROVIDER_META: dict[str, tuple[str, str, str]] = {
