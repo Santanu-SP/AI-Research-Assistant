@@ -88,7 +88,9 @@ frontend/
     types/        TypeScript API response contracts
 docs/             setup, project structure, and handoff guides
 Dockerfile        lite production container image (Python 3.11-slim + FFmpeg + `requirements-prod-lite.txt`)
-.env.example / .env.production.example   local development and $0/month cloud deployment templates
+Dockerfile.vultr  full-Docling production container image (CPU PyTorch + `requirements-prod-vultr.txt`)
+deploy/vultr/     Caddy TLS + Docker Compose stack for Vultr High-Frequency VPS deployments
+.env.example / .env.production.example / .env.vultr.example   local, $0/month lite, and Vultr hybrid templates
 ```
 
 ## Architecture
@@ -157,6 +159,7 @@ The repository includes a ready-to-deploy low-RAM cloud setup built around [Dock
   - **Embeddings & Reranking**: Cloudflare Workers AI (`EMBEDDING_PROVIDER=cloudflare` with `@cf/baai/bge-m3`, `RERANKER_PROVIDER=cloudflare` with `@cf/baai/bge-reranker-base`, and `ADAPTIVE_FAST_PATH_ENABLED=false` for neural reranking on every query with automatic lexical fallback).
   - **Object Storage**: `STORAGE_BACKEND=r2` pointing at either Cloudflare R2 or Supabase Storage's S3-compatible endpoint (`R2_ENDPOINT_URL`, `R2_REGION`).
   - **Cloudflare Pages Same-Origin `/api` Proxy**: Deploy `frontend/` to Cloudflare Pages with `VITE_API_BASE_URL=/api/v1` and `BACKEND_ORIGIN=https://your-backend-host`, and set `GOOGLE_REDIRECT_URI=https://your-app.pages.dev/api/v1/auth/google/callback`. The Pages Function at `frontend/functions/api/[[path]].ts` forwards both `/api/*` HTTP requests (preserving `Set-Cookie`, OAuth `3xx` redirects, and `CF-Connecting-IP` → `X-Forwarded-For`) and WebSocket upgrades on the same origin, keeping authentication working even when browsers block cross-site cookies. Step-by-step settings, fallbacks and a post-deploy check are in [docs/deploy-cloudflare-pages.md](docs/deploy-cloudflare-pages.md).
+- **Vultr Hybrid Upgrade Stack (`Dockerfile.vultr`)**: For always-on production on a 4–8 GB Vultr High-Frequency VPS with zero cold starts, full **Docling + LlamaIndex `HybridChunker`** ingestion (`DOCUMENT_INGESTION_BACKEND=docling`), higher worker concurrency, Cloudflare Workers AI GPU embeddings/reranking, Neon + R2 storage, and **Vultr Serverless Inference** fallback, use [Dockerfile.vultr](Dockerfile.vultr), [deploy/vultr/docker-compose.yml](deploy/vultr/docker-compose.yml), [.env.vultr.example](.env.vultr.example), and [docs/deploy-vultr.md](docs/deploy-vultr.md).
 
 ## Main API areas (`/api/v1`)
 
