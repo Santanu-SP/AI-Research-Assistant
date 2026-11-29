@@ -128,6 +128,8 @@ def resolve_execution_profile(
     question: str,
     depth: ResearchDepth | str,
     settings: Settings,
+    *,
+    online: bool = False,
 ) -> ResearchExecutionProfile:
     """Tune retrieval top-k, reranker backend, timeouts, and generation tokens to query difficulty."""
     try:
@@ -166,7 +168,7 @@ def resolve_execution_profile(
             allow_sticky_fallback=allow_sticky,
         )
 
-    if resolved_depth == ResearchDepth.STANDARD and is_simple_question(question):
+    if resolved_depth == ResearchDepth.STANDARD and is_simple_question(question) and not online:
         return ResearchExecutionProfile(
             mode="fast_standard",
             settings=settings.model_copy(
@@ -213,7 +215,47 @@ def resolve_execution_profile(
     )
 
 
-def build_evidence(ranked, settings: Settings, mode: str):
+# Output-token floors for detailed reports. They are upper limits, not
+# targets: a 350-650 word report uses roughly 700-1,100 output tokens.
+REPORT_MIN_OUTPUT_TOKENS = {"standard": 1536, "deep": 2048}
+FOLLOWUP_MAX_OUTPUT_TOKENS = 1024
+REPORT_PROVIDER_TIMEOUT_SECONDS = 35.0
+REPORT_PRIMARY_TIMEOUT_SECONDS = 20.0
+
+
+def answer_style_for(question: str, depth: ResearchDepth | str | None, *, online: bool) -> str | None:
+    """Which answer layout a run gets.
+
+    Quick runs and simple look-ups on the user's own files stay short.
+    Deep runs, runs built on sources found online, and other standard
+    questions get the structured, detailed report.
+    """
+    value = str(getattr(depth, "value", depth) or "standard")
+    if value == ResearchDepth.QUICK.value:
+        return None
+    if value == ResearchDepth.DEEP.value or online:
+        return "report"
+    return None if is_simple_question(question) else "report"
+
+
+def widen_for_online_sources(settings: Settings) -> Settings:
+    """Read more of each paper when the sources were found online.
+
+    Online runs usually have 3-4 sources, some with full text and some with
+    only an abstract, so a little more context per run gives the model enough
+    to write a proper report and to use every source.
+    """
+    return settings.model_copy(
+        update={
+            "final_context_k": max(settings.final_context_k, 10),
+            "evidence_char_budget": max(settings.evidence_char_budget, 14000),
+            "evidence_max_items": max(settings.evidence_max_items, 20),
+            "hybrid_candidate_k": max(settings.hybrid_candidate_k, 30),
+        }
+    )
+
+
+def build_evidence(ranked, settings: Settings, mode: str, *, diversify: bool = False):
     """Pick the evidence blocks for the prompt.
 
     Quick and fast paths keep their small fixed count. Standard and deep top
@@ -226,6 +268,7 @@ def build_evidence(ranked, settings: Settings, mode: str):
             char_budget=settings.evidence_char_budget,
             max_items=settings.evidence_max_items,
             min_extra_score=settings.reranker_min_score,
+            diversify=diversify,
         )
     return EvidenceBuilder().build(ranked, limit=settings.final_context_k)
 
@@ -1027,7 +1070,9 @@ def _create_started_record(
             local_fallback_enabled=payload.local_fallback_enabled,
             settings=runtime_settings,
         )
-        if _wants_discovery(payload):
+        if payload.auto_discover:
+            # Also kept when the sources were already found for this request
+            # (inline runs), so the answer is written as a full report.
             record.discovery_scope = payload.discovery_scope
         session.add(record)
         research.start_research(session, record.id)
@@ -1322,12 +1367,23 @@ def execute_research(
     record = research.get_research(session, research_id, user_id)
     normalized_query = record.question.strip()
     expected_started_at = record.started_at
+    online = bool(record.discovery_scope)
     profile = resolve_execution_profile(
         normalized_query,
         record.research_depth,
         settings,
+        online=online,
     )
     runtime_settings = profile.settings
+    if online and profile.mode in ("standard", "deep"):
+        runtime_settings = widen_for_online_sources(runtime_settings)
+    answer_style = answer_style_for(normalized_query, record.research_depth, online=online)
+    depth_value = str(getattr(record.research_depth, "value", record.research_depth) or "standard")
+    report_tokens = (
+        max(runtime_settings.generation_max_new_tokens, REPORT_MIN_OUTPUT_TOKENS.get(depth_value, 1536))
+        if answer_style == "report"
+        else None
+    )
 
     def _aborted() -> ResearchQueryResponse | None:
         stopped, release_quota = _run_stop_state(
@@ -1371,7 +1427,7 @@ def execute_research(
             )
         else:
             ranked = []
-        evidence = build_evidence(ranked, runtime_settings, profile.mode)
+        evidence = build_evidence(ranked, runtime_settings, profile.mode, diversify=online)
         if (early := _aborted()) is not None:
             return early
         insufficient = not evidence_is_sufficient(
@@ -1435,6 +1491,18 @@ def execute_research(
                 "primary_timeout_seconds": profile.primary_timeout_seconds,
                 "allow_sticky_fallback": profile.allow_sticky_fallback,
             }
+            if answer_style:
+                gen_kwargs["answer_style"] = answer_style
+            if report_tokens:
+                gen_kwargs["max_new_tokens"] = report_tokens
+                # A longer answer takes longer to write; give the first model
+                # time to finish instead of falling back half-way.
+                gen_kwargs["provider_timeout_seconds"] = max(
+                    profile.provider_timeout_seconds or 0.0, REPORT_PROVIDER_TIMEOUT_SECONDS
+                )
+                gen_kwargs["primary_timeout_seconds"] = max(
+                    profile.primary_timeout_seconds or 0.0, REPORT_PRIMARY_TIMEOUT_SECONDS
+                )
             if user_models:
                 gen_kwargs["user_provider_models"] = user_models
             try:
@@ -1718,7 +1786,7 @@ def _build_followup_evidence(
                 if settings.adaptive_fast_path_enabled
                 else settings.reranker_provider
             ),
-            "final_context_k": min(settings.final_context_k, 4),
+            "final_context_k": min(settings.final_context_k, 6),
         }
     )
     doc_scope = scoped_document_ids(record)
@@ -1771,7 +1839,7 @@ def _build_followup_evidence(
     # Include compact excerpts from the report's existing sources as fallback context so
     # conversational follow-ups ("summarize point 2") stay grounded even without keyword overlap.
     for src in existing_sources:
-        if len(selected) >= 5:
+        if len(selected) >= 7:
             break
         sid = f"S{src.number}"
         if sid in seen_ids or (src.chunk_id is not None and src.chunk_id in seen_chunks):
@@ -1871,7 +1939,10 @@ def ask_report_followup(
     )
     compact_runtime_settings = runtime_settings.model_copy(
         update={
-            "generation_max_new_tokens": min(runtime_settings.generation_max_new_tokens, 384),
+            "generation_max_new_tokens": min(
+                max(runtime_settings.generation_max_new_tokens, FOLLOWUP_MAX_OUTPUT_TOKENS),
+                FOLLOWUP_MAX_OUTPUT_TOKENS,
+            ),
         }
     )
 
@@ -1902,7 +1973,8 @@ def ask_report_followup(
 
             gen_kwargs: dict[str, object] = {
                 "report_memory": compact_memory,
-                "research_depth": "quick",
+                "research_depth": "standard",
+                "answer_style": "followup",
                 "user_api_keys": user_keys or None,
                 "preferred_provider": pref_provider or None,
                 "model_override": model_override or None,
@@ -1911,7 +1983,10 @@ def ask_report_followup(
                 ),
                 "allow_shared_providers": bool(allow_shared),
                 "before_shared_attempt": _before_shared_attempt,
-                "provider_timeout_seconds": min(runtime_settings.llm_quick_timeout_seconds, 20.0),
+                "provider_timeout_seconds": min(
+                    max(runtime_settings.llm_quick_timeout_seconds, runtime_settings.llm_provider_timeout_seconds),
+                    30.0,
+                ),
                 "primary_timeout_seconds": runtime_settings.gemini_primary_timeout_seconds,
                 "allow_sticky_fallback": True,
             }
@@ -1929,7 +2004,7 @@ def ask_report_followup(
                     fallback_kwargs = {
                         k: v
                         for k, v in gen_kwargs.items()
-                        if k not in {"report_memory", "research_depth"}
+                        if k not in {"report_memory", "research_depth", "answer_style"}
                     }
                     generated = active_generator.generate(
                         normalized_question,

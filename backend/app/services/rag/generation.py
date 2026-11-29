@@ -29,12 +29,14 @@ Rules:
 - Do not invent facts, titles, authors, DOI values, pages, endpoints, or sections.
 - Prioritize clarity for someone reading the answer for the first time: use plain, direct language, briefly explain technical terms when the evidence defines them, and synthesize meaning instead of dumping raw fragments.
 - Start with a 1-2 sentence direct answer that states the core takeaway simply [S1].
-- For multi-part answers, organize details under 2-4 short "### " subheadings (never headings above "###") so the answer is easy to scan.
+- For multi-part answers, organize details under 2-5 short "### " subheadings (never headings above "###") so the answer is easy to scan.
 - Keep bullets and numbered steps concise (one main idea per line) with short **bold** lead-ins and indented sub-bullets ("  - ") when grouping supporting details improves readability.
 - Use `code` formatting only for literal identifiers, commands, or endpoints when they clarify the answer; avoid dumping internal schemas, field lists, endpoints, or edge cases unless the question asks for technical specifics or deep detail.
 - Every sentence, table row, and list item that states a fact must end with its source ID, for example [S2].
 - Write each source in its own brackets: [S1][S3]. Never group them as [S1, S3].
 - Cite only the 1-2 blocks that directly support each claim; do not repeat every source on every line.
+- When several evidence blocks are relevant, draw on all of them and cite different sources for different points instead of relying on one.
+- Keep specific details from the evidence (numbers, dates, methods, sample sizes, names of studies) rather than vague summaries.
 - If the evidence does not cover part of the question, end with a line starting \
 "Not covered in the sources:" that says clearly what is missing.
 - If sources disagree or offer competing perspectives, claims, numbers, or attributions, \
@@ -73,8 +75,79 @@ _TECHNICAL_QUESTION = re.compile(
 )
 
 
-def answer_format_hint(question: str, *, depth: str | None = None) -> str:
+# Target length (in words) for detailed answers, by depth. Detailed answers
+# are used for research built on online sources and for non-trivial
+# questions; quick runs and simple look-ups stay short.
+REPORT_WORD_TARGETS: dict[str, tuple[int, int]] = {
+    "standard": (350, 650),
+    "deep": (600, 1000),
+}
+FOLLOWUP_WORD_TARGET: tuple[int, int] = (150, 400)
+
+
+def _question_shape_hint(question: str) -> str:
+    if _COMPARISON_QUESTION.search(question):
+        return (
+            "The question asks for a comparison, so the comparison section must use a compact "
+            "Markdown table with one row per option or study and cited cells."
+        )
+    if _PROCESS_QUESTION.search(question):
+        return (
+            "The question asks how something happens, so explain the mechanism or process as "
+            "numbered steps inside the key findings."
+        )
+    if _LIST_QUESTION.search(question):
+        return "The question asks for a set of things, so list each item with a **bold** name."
+    return ""
+
+
+def report_format_hint(question: str, *, depth: str | None = None) -> str:
+    """Structured, detailed layout for research reports."""
+    low, high = REPORT_WORD_TARGETS.get(depth or "standard", REPORT_WORD_TARGETS["standard"])
+    shape = _question_shape_hint(question)
+    return (
+        f"Write a detailed, well-organised research report of about {low}-{high} words. "
+        "Use this structure:\n"
+        "1. A 2-3 sentence direct answer at the top, without a heading.\n"
+        "2. ### Overview - background, definitions and context the sources give.\n"
+        "3. ### Key findings - 4-8 bullets, each one specific finding with its details "
+        "(numbers, methods, populations, dates) and citation.\n"
+        "4. ### How the sources compare - only when the evidence comes from two or more "
+        "documents: where they agree, where they differ, and why (a compact table works well "
+        "when comparing studies or options). With a single document, use ### Details instead.\n"
+        "5. ### Limitations and open questions - weaknesses of the evidence (small samples, "
+        "abstract-only sources, old data) and what is still unknown.\n"
+        f"{shape + chr(10) if shape else ''}"
+        f"Reach at least {low} words when the evidence supports it, using every relevant "
+        "evidence block. If the evidence is thin, write less rather than padding, and say "
+        "what is missing. Never add facts that are not in the evidence."
+    )
+
+
+def followup_format_hint(question: str) -> str:
+    low, high = FOLLOWUP_WORD_TARGET
+    shape = _question_shape_hint(question)
+    return (
+        f"Answer the follow-up directly and in useful detail, about {low}-{high} words: start "
+        "with a 1-2 sentence answer, then give the supporting points as bullets or short "
+        "### sections with specific details and citations. "
+        f"{shape} "
+        "Connect it to the earlier report where relevant, and say plainly if the sources "
+        "do not cover something."
+    ).replace("  ", " ")
+
+
+def answer_format_hint(
+    question: str,
+    *,
+    depth: str | None = None,
+    answer_style: str | None = None,
+) -> str:
     """A short layout instruction that fits the question type and requested depth."""
+    if answer_style == "report":
+        return report_format_hint(question, depth=depth)
+    if answer_style == "followup":
+        return followup_format_hint(question)
     wants_technical_detail = depth == "deep" or bool(_TECHNICAL_QUESTION.search(question))
     if _COMPARISON_QUESTION.search(question):
         return (
@@ -150,6 +223,7 @@ def build_grounding_prompt(
     *,
     report_memory: str | None = None,
     research_depth: str | None = None,
+    answer_style: str | None = None,
 ) -> str:
     blocks = []
     for item in evidence:
@@ -199,11 +273,37 @@ def build_grounding_prompt(
 {_neutralize(question)}
 </question>
 
-Answer format: {answer_format_hint(question, depth=research_depth)}
+Answer format: {answer_format_hint(question, depth=research_depth, answer_style=answer_style)}
 
 Evidence (cite each block by its id, for example [{evidence[0].source_id if evidence else "S1"}]):
 {chr(10).join(blocks)}
 """
+
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
+
+
+def drop_repeated_sentences(answer: str) -> str:
+    """Remove long sentences the model has already written word for word.
+
+    Small or overloaded models sometimes get stuck repeating one sentence until
+    they hit the token limit; this keeps the first copy and drops the rest.
+    """
+    seen: set[str] = set()
+    kept_lines: list[str] = []
+    for line in answer.split("\n"):
+        kept: list[str] = []
+        for sentence in _SENTENCE_SPLIT.split(line):
+            key = re.sub(r"[^a-z0-9]+", " ", sentence.lower()).strip()
+            if len(key) >= 40:
+                if key in seen:
+                    continue
+                seen.add(key)
+            kept.append(sentence)
+        if line.strip() and not kept:
+            continue
+        kept_lines.append(" ".join(kept))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept_lines)).strip()
 
 
 class GenerationService:
@@ -307,6 +407,8 @@ class GenerationService:
         *,
         report_memory: str | None = None,
         research_depth: str | None = None,
+        answer_style: str | None = None,
+        max_new_tokens: int | None = None,
         user_api_keys: dict[str, str] | None = None,
         user_provider_models: dict[str, str] | None = None,
         preferred_provider: str | None = None,
@@ -323,7 +425,9 @@ class GenerationService:
             evidence,
             report_memory=report_memory,
             research_depth=research_depth,
+            answer_style=answer_style,
         )
+        token_limit = max_new_tokens or self.max_new_tokens
         if (
             self.router is not None
             or user_api_keys
@@ -342,7 +446,7 @@ class GenerationService:
                 LLMRequest(
                     system_prompt=GROUNDING_RULES,
                     user_prompt=prompt,
-                    max_tokens=self.max_new_tokens,
+                    max_tokens=token_limit,
                     temperature=self.temperature,
                     timeout_seconds=self.timeout_seconds,
                     model_override=model_override,
@@ -370,7 +474,7 @@ class GenerationService:
                 before_shared_attempt=before_shared_attempt,
             )
             self.last_response = llm_response
-            answer = llm_response.content.strip()
+            answer = drop_repeated_sentences(llm_response.content.strip())
             if not answer:
                 raise AppError(
                     "The generation model returned an empty answer",
@@ -389,7 +493,7 @@ class GenerationService:
                 "think": False,
                 "options": {
                     "temperature": self.temperature,
-                    "num_predict": self.max_new_tokens,
+                    "num_predict": token_limit,
                 },
             }
             response = self._with_retries(
@@ -397,7 +501,7 @@ class GenerationService:
             )
             response.raise_for_status()
             data = response.json()
-            answer = str(data.get("response", "")).strip()
+            answer = drop_repeated_sentences(str(data.get("response", "")).strip())
         except httpx.TimeoutException as exc:
             raise AppError(
                 "The local generation model timed out",
