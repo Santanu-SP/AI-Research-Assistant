@@ -80,6 +80,39 @@ describe('Controlled Discovery UI', () => {
     vi.restoreAllMocks();
   });
 
+  it('labels papers from Europe PMC and Semantic Scholar', async () => {
+    vi.spyOn(discoveryService, 'search').mockResolvedValue({
+      query: 'coral bleaching',
+      scope: 'all',
+      items: [
+        makeCandidate({ candidateId: 'europepmc-1', provider: 'europepmc', title: 'Heat stress in corals' }),
+        makeCandidate({
+          candidateId: 'semanticscholar-1',
+          provider: 'semanticscholar',
+          trustTier: 'preprint',
+          title: 'Reef recovery after bleaching',
+        }),
+      ],
+      providerErrors: [],
+    });
+
+    render(
+      <ToastProvider>
+        <SourceDiscoveryDialog isOpen onClose={vi.fn()} onImported={vi.fn()} />
+      </ToastProvider>,
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Discover trusted sources' });
+    fireEvent.change(within(dialog).getByLabelText('Search trusted sources'), {
+      target: { value: 'coral bleaching' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Search$/i }));
+
+    expect(await within(dialog).findByText('Heat stress in corals')).toBeInTheDocument();
+    expect(within(dialog).getByText('Europe PMC · Peer-reviewed')).toBeInTheDocument();
+    expect(within(dialog).getByText(/^Semantic Scholar · /)).toBeInTheDocument();
+  });
+
   it('searches curated sources, renders trust/content badges, and imports selected documents', async () => {
     const candidate = makeCandidate();
     const abstractOnly = makeCandidate({
@@ -362,7 +395,7 @@ describe('Controlled Discovery UI', () => {
 
     expect(screen.getByText('Finding sources')).toBeInTheDocument();
     expect(
-      screen.getByText('Searching OpenAlex, Crossref, arXiv and Wikipedia for trusted sources.'),
+      screen.getByText('Searching OpenAlex, Crossref, arXiv, Europe PMC, Semantic Scholar and Wikipedia for trusted sources.'),
     ).toBeInTheDocument();
     expect(screen.getByText(/Downloading and reading the sources it found/)).toBeInTheDocument();
     expect(screen.queryByText('Looking through your files for relevant passages.')).not.toBeInTheDocument();

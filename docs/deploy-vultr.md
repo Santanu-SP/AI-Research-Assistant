@@ -57,9 +57,16 @@ Edit `.env` and fill in your real values:
 |---|---|---|
 | `DISCOVERY_MAILTO` | a real contact email | Sent to OpenAlex and Crossref so requests go to their faster, more reliable "polite" pool. |
 | `OPENALEX_API_KEY` | free key from openalex.org | Without a key, every app on the same server IP shares a small daily OpenAlex allowance. If the key is rejected, the search quietly tries again without it. |
+| `DISCOVERY_SEMANTIC_SCHOLAR_ENABLED` / `DISCOVERY_EUROPE_PMC_ENABLED` | `true` | Two more free paper search services. Europe PMC covers PubMed and many free full texts; Semantic Scholar covers most fields. |
+| `SEMANTIC_SCHOLAR_API_KEY` | optional free key | Without it Semantic Scholar shares a small allowance and is often busy; the search then simply skips it for a while. |
+| `YOUTUBE_PROXY_URL` | optional | A proxy used only for YouTube links. YouTube often blocks transcript requests from cloud servers; without a proxy, users get a clear message to upload the video/audio or a transcript file instead. |
 | `PROJECT_DISCOVERY_SOURCE_LIMIT` | `3` | How many online sources a project question reads before answering. Higher values make "Finding sources" slower. |
 | `DISCOVERY_PDF_PARSER` | `fast` | `fast` reads papers found online with the light PDF reader (seconds, no OCR). `full` uses the same parser as uploads (much slower on a small server). |
 | `DISCOVERY_PDF_MAX_PAGES` | `30` | With the fast reader, only the first pages of very long papers are read. |
+
+Search results are ranked by citations, how recent the paper is, and whether it was published in a named peer-reviewed venue. Homework, essay and document-sharing sites and known predatory publishers are skipped. Wikipedia and news are only used as background.
+
+Answers built on online sources are written as a structured report (overview, key findings, how the sources compare, limitations) of about 350-650 words (600-1000 for deep research). Keep `GENERATION_MAX_NEW_TOKENS` at `2048` on the server so these reports are not cut short; the app asks for at least 1536 output tokens for reports and up to 1024 for follow-ups.
 
 If one search service is rate-limited (HTTP 429/503), it is paused for a short while and the other services are used, so a search still returns results.
 

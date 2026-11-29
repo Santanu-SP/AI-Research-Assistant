@@ -360,7 +360,7 @@ export const ProjectResearchPanel: React.FC<ProjectResearchPanelProps> = ({
                   <span id="find-online-label">Also find sources online</span>
                 </p>
                 <p className="mt-0.5 text-[11px] leading-snug text-ink-muted">
-                  Searches OpenAlex, Crossref, arXiv, Wikipedia and trusted news, then adds the best new sources to this project&rsquo;s Files.
+                  Searches OpenAlex, Crossref, arXiv, Semantic Scholar, Europe PMC, Wikipedia and trusted news, then adds the best new sources to this project&rsquo;s Files.
                 </p>
               </div>
               <button

@@ -1,7 +1,15 @@
 import { ContentLevel, Document, SourceType } from './document';
 
 export type DiscoveryScope = 'all' | 'scholarly' | 'web';
-export type DiscoveryProvider = 'openalex' | 'crossref' | 'arxiv' | 'wikipedia' | 'news' | 'web';
+export type DiscoveryProvider =
+  | 'openalex'
+  | 'crossref'
+  | 'arxiv'
+  | 'semanticscholar'
+  | 'europepmc'
+  | 'wikipedia'
+  | 'news'
+  | 'web';
 export type DiscoveryTrustTier =
   | 'peer-reviewed'
   | 'preprint'
