@@ -201,6 +201,9 @@ class Settings(BaseSettings):
     grok_api_key: str | None = None
     grok_base_url: str = "https://api.x.ai/v1"
     grok_model_name: str = "grok-3-mini-fast"
+    vultr_api_key: str | None = None
+    vultr_base_url: str = "https://api.vultrinference.com/v1"
+    vultr_model_name: str = "deepseek-v4.1-flash-1017"
     llm_circuit_breaker_threshold: int = Field(default=3, ge=1, le=20)
     llm_circuit_breaker_cooldown_seconds: float = Field(default=60.0, ge=1.0, le=3600.0)
     llm_daily_token_quota_per_provider: int = Field(default=250_000, ge=1000)
@@ -321,6 +324,7 @@ class Settings(BaseSettings):
         "openai_api_key",
         "claude_api_key",
         "grok_api_key",
+        "vultr_api_key",
         "discovery_mailto",
         "langfuse_public_key",
         "langfuse_secret_key",

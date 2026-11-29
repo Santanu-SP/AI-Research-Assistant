@@ -66,6 +66,7 @@ def _check_llm_router(request: Request) -> ReadinessCheck:
         "groq": bool(settings.groq_api_key),
         "mistral": bool(settings.mistral_api_key),
         "openrouter": bool(settings.openrouter_api_key),
+        "vultr": bool(settings.vultr_api_key),
         "ollama": True,
     }
     raw_order = settings.llm_router_providers

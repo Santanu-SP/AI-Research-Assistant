@@ -1,4 +1,4 @@
-"""Additional cloud LLM provider adapters (Groq, OpenAI, Grok, Claude)."""
+"""Additional cloud LLM provider adapters (Groq, OpenAI, Grok, Vultr, Claude)."""
 
 from __future__ import annotations
 
@@ -146,6 +146,26 @@ class GrokProviderAdapter(OpenAICompatibleProviderAdapter):
         api_key: str | None = None,
         default_model: str = "grok-3-mini-fast",
         base_url: str = "https://api.x.ai/v1",
+        client: httpx.Client | None = None,
+    ) -> None:
+        super().__init__(
+            api_key=api_key,
+            default_model=default_model,
+            base_url=base_url,
+            client=client,
+        )
+
+
+class VultrProviderAdapter(OpenAICompatibleProviderAdapter):
+    provider_name = "vultr"
+    missing_key_env = "VULTR_API_KEY"
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        default_model: str = "deepseek-v4.1-flash-1017",
+        base_url: str = "https://api.vultrinference.com/v1",
         client: httpx.Client | None = None,
     ) -> None:
         super().__init__(

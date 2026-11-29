@@ -137,6 +137,16 @@ const FALLBACK_PROVIDER_CATALOG: ProviderStatusItem[] = [
     available: true,
   },
   {
+    id: 'vultr',
+    label: 'Vultr',
+    configuredServer: false,
+    configuredByok: false,
+    configured: false,
+    defaultModel: 'deepseek-v4.1-flash-1017',
+    isLocal: false,
+    available: true,
+  },
+  {
     id: 'ollama',
     label: 'Local Ollama',
     configuredServer: false,
@@ -158,6 +168,7 @@ const API_KEY_PROVIDER_CHOICES = [
   { id: 'openrouter', label: 'OpenRouter' },
   { id: 'cerebras', label: 'Cerebras' },
   { id: 'mistral', label: 'Mistral' },
+  { id: 'vultr', label: 'Vultr' },
 ] as const;
 
 

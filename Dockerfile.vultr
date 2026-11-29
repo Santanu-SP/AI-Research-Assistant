@@ -1,0 +1,43 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/app/backend \
+    APP_ENVIRONMENT=production \
+    HF_HOME=/home/appuser/.cache/huggingface
+
+WORKDIR /app
+
+# Install FFmpeg (audio/video ingestion), TLS roots, and runtime libs for Docling/OpenCV.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg \
+        ca-certificates \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install CPU-only PyTorch first so Docling does not pull multi-GB CUDA wheels.
+RUN pip install --upgrade pip \
+    && pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+
+COPY backend/requirements-prod-vultr.txt /app/backend/requirements-prod-vultr.txt
+RUN pip install -r /app/backend/requirements-prod-vultr.txt
+
+COPY alembic.ini /app/alembic.ini
+COPY backend /app/backend
+
+RUN useradd --create-home --shell /bin/bash appuser \
+    && mkdir -p /app/backend/data/uploads /home/appuser/.cache/huggingface \
+    && chown -R appuser:appuser /app /home/appuser/.cache
+
+USER appuser
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import os, urllib.request; port = os.environ.get('PORT', '8000'); urllib.request.urlopen(f'http://127.0.0.1:{port}/api/v1/health', timeout=4)"
+
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]

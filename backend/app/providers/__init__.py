@@ -19,6 +19,7 @@ from app.providers.compatible import (
     GrokProviderAdapter,
     GroqProviderAdapter,
     OpenAIProviderAdapter,
+    VultrProviderAdapter,
 )
 from app.providers.gemini import GeminiProviderAdapter
 from app.providers.mistral import MistralProviderAdapter
@@ -49,6 +50,7 @@ __all__ = [
     "ProviderTimeoutError",
     "RateLimitError",
     "TokenUsage",
+    "VultrProviderAdapter",
     "build_router_for_settings",
     "probe_ollama_models",
 ]

@@ -26,6 +26,7 @@ PROVIDER_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "cloudflare": (0.0, 0.0),    # Workers AI 10,000 Neurons/day free allowance
     "jina": (0.0, 0.0),          # r.jina.ai keyless free Reader (10M rerank is non-commercial)
     "groq": (0.04, 0.04),        # Groq Whisper Large V3 Turbo tariff ($0.04/hr after free tier)
+    "vultr": (0.55, 2.75),       # Vultr Serverless Inference pay-per-token
 }
 
 FORBIDDEN_METADATA_KEYS = frozenset(

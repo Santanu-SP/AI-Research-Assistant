@@ -9,6 +9,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   openai: 'OpenAI',
   claude: 'Claude',
   grok: 'Grok',
+  vultr: 'Vultr',
   ollama: 'the local model',
 };
 

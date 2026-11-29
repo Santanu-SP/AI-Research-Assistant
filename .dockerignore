@@ -9,6 +9,7 @@
 .env.*
 !.env.example
 !.env.production.example
+!.env.vultr.example
 .neon
 node_modules
 frontend/node_modules

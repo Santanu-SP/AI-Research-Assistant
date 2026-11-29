@@ -1,0 +1,35 @@
+services:
+  backend:
+    build:
+      context: ../..
+      dockerfile: Dockerfile.vultr
+    env_file:
+      - ../../.env
+    expose:
+      - "8000"
+    volumes:
+      - hf_cache:/home/appuser/.cache
+      - uploads_cache:/app/backend/data/uploads
+    restart: unless-stopped
+    init: true
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: "${API_DOMAIN:?Set API_DOMAIN in .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+
+volumes:
+  hf_cache:
+  uploads_cache:
+  caddy_data:
+  caddy_config:

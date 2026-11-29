@@ -29,6 +29,7 @@ _PROVIDER_CATALOG: tuple[tuple[str, str, str, str], ...] = (
     ("openrouter", "OpenRouter", "openrouter_api_key", "openrouter_model_name"),
     ("cerebras", "Cerebras", "cerebras_api_key", "cerebras_model_name"),
     ("mistral", "Mistral", "mistral_api_key", "mistral_model_name"),
+    ("vultr", "Vultr", "vultr_api_key", "vultr_model_name"),
 )
 
 

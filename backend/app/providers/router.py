@@ -27,6 +27,7 @@ from app.providers.compatible import (
     GrokProviderAdapter,
     GroqProviderAdapter,
     OpenAIProviderAdapter,
+    VultrProviderAdapter,
 )
 from app.providers.gemini import GeminiProviderAdapter
 from app.providers.mistral import MistralProviderAdapter
@@ -500,6 +501,11 @@ def build_router_for_settings(
             default_model=settings.grok_model_name,
             base_url=settings.grok_base_url,
         ),
+        "vultr": VultrProviderAdapter(
+            api_key=settings.vultr_api_key,
+            default_model=settings.vultr_model_name,
+            base_url=settings.vultr_base_url,
+        ),
         "ollama": OllamaProviderAdapter(
             base_url=settings.ollama_base_url,
             default_model=settings.generation_model_name,
@@ -571,6 +577,9 @@ def _router_cache_key(settings: Settings) -> tuple[object, ...]:
         settings.grok_api_key,
         settings.grok_model_name,
         settings.grok_base_url,
+        settings.vultr_api_key,
+        settings.vultr_model_name,
+        settings.vultr_base_url,
         settings.ollama_base_url,
         settings.generation_model_name,
         settings.llm_circuit_breaker_threshold,
