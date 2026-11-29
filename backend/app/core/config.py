@@ -215,7 +215,9 @@ class Settings(BaseSettings):
     llm_credits_short_window_hours: int = Field(default=3, ge=1, le=24)
     llm_credits_long_window_days: int = Field(default=2, ge=1, le=30)
 
-    generation_max_new_tokens: int = Field(default=768, ge=64, le=4096)
+    # Upper limit for one answer. Detailed reports use up to about 1,100
+    # tokens; the limit only stops runaway answers.
+    generation_max_new_tokens: int = Field(default=1536, ge=64, le=4096)
     generation_temperature: float = Field(default=0.1, ge=0.0, le=1.0)
     generation_timeout_seconds: float = Field(default=120.0, gt=0.0, le=600.0)
     llm_quick_timeout_seconds: float = Field(default=12.0, gt=0.0, le=120.0)
@@ -245,6 +247,14 @@ class Settings(BaseSettings):
     # Optional free OpenAlex key (https://openalex.org/settings/api). Without
     # it, every app on the same server IP shares one small daily allowance.
     openalex_api_key: str | None = None
+    # Extra keyless scholarly search services. Semantic Scholar works without
+    # a key on a shared, rate-limited pool; a free key makes it more reliable.
+    discovery_semantic_scholar_enabled: bool = True
+    discovery_europe_pmc_enabled: bool = True
+    semantic_scholar_api_key: str | None = None
+    # Optional proxy used only for YouTube transcripts (cloud IPs are often
+    # blocked by YouTube). Example: http://user:pass@proxy-host:port
+    youtube_proxy_url: str | None = None
     # Most new sources one project question may add when "Also find sources
     # online" is on. Each one is downloaded and read, so keep it small.
     project_discovery_source_limit: int = Field(default=3, ge=1, le=10)
@@ -337,6 +347,8 @@ class Settings(BaseSettings):
         "vultr_api_key",
         "discovery_mailto",
         "openalex_api_key",
+        "semantic_scholar_api_key",
+        "youtube_proxy_url",
         "langfuse_public_key",
         "langfuse_secret_key",
         "celery_broker_url",

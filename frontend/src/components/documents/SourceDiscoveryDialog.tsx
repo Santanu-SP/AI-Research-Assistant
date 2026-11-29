@@ -32,6 +32,8 @@ const PROVIDER_LABELS: Record<DiscoveredSourceCandidate['provider'], string> = {
   openalex: 'OpenAlex',
   crossref: 'Crossref',
   arxiv: 'arXiv',
+  semanticscholar: 'Semantic Scholar',
+  europepmc: 'Europe PMC',
   wikipedia: 'Wikipedia',
   news: 'News',
   web: 'Website',
@@ -168,7 +170,7 @@ export const SourceDiscoveryDialog: React.FC<SourceDiscoveryDialogProps> = ({
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-ink-soft">
-              Searches curated scholarly and encyclopedia APIs (OpenAlex, Crossref, arXiv, Wikipedia) with provenance &amp; SSRF checks.
+              Searches curated scholarly and encyclopedia APIs (OpenAlex, Crossref, arXiv, Semantic Scholar, Europe PMC, Wikipedia) with provenance &amp; SSRF checks.
             </p>
           </div>
           <button

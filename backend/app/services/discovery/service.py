@@ -29,6 +29,7 @@ from app.schemas.discovery import (
     DiscoverySearchResponse,
 )
 from app.services.collaboration.access import actor_for_user, require_project_access
+from app.services.discovery import fulltext
 from app.services.discovery.providers import normalize_doi, search_curated_sources
 from app.services.documents.records import _remove_document
 from app.services.documents.storage import LocalDocumentStorage, R2DocumentStorage
@@ -40,7 +41,12 @@ from app.services.ingestion.pipeline import (
     link_source_text,
     stable_node_id,
 )
-from app.services.ingestion.web import WebsiteIngestionAdapter, chunk_web_sections, validate_public_url
+from app.services.ingestion.web import (
+    WebsiteIngestionAdapter,
+    chunk_web_sections,
+    get_following_safe_redirects,
+    validate_public_url,
+)
 from app.services.rag.embeddings import EmbeddingService
 
 logger = logging.getLogger(__name__)
@@ -163,7 +169,8 @@ def _save_stored_bytes(
     return stored_name, backend_name, checksum, len(payload)
 
 
-_DISCOVERY_PDF_MAX_BYTES = 6 * 1024 * 1024
+# Many journal PDFs with figures are 6-15 MB; still capped by DOCUMENT_MAX_UPLOAD_BYTES.
+_DISCOVERY_PDF_MAX_BYTES = 20 * 1024 * 1024
 _WIKI_HEADING_RE = re.compile(r"^(==+)\s*(.+?)\s*\1\s*$", re.MULTILINE)
 _WIKI_SKIP_SECTIONS = frozenset({"references", "external links", "see also", "further reading", "notes", "bibliography"})
 
@@ -188,13 +195,7 @@ def _download_open_access_pdf(
             "User-Agent": "AIResearchAssistant/1.0 (https://github.com/Santanu-SP/AI-Research-Assistant)",
             "Accept": "application/pdf",
         }
-        response = active.get(target, headers=headers)
-        for _ in range(3):
-            if response.status_code not in {301, 302, 303, 307, 308}:
-                break
-            redirect_target = response.headers.get("location", "")
-            target = validate_public_url(redirect_target)
-            response = active.get(target, headers=headers)
+        response = get_following_safe_redirects(active, target, headers=headers)
         response.raise_for_status()
         declared_length = response.headers.get("content-length")
         if declared_length and declared_length.isdigit() and int(declared_length) > effective_max_bytes:
@@ -312,6 +313,14 @@ def _parse_wikipedia_extract(
     )
 
 
+# Shorter "abstracts" are placeholders ("No abstract available.") or a title.
+MIN_ABSTRACT_CHARS = 40
+_PLACEHOLDER_ABSTRACT = re.compile(
+    r"\W*(no |not )?(abstract|summary)( is)?( not)? (available|provided)\W*|\W*n/?a\W*",
+    re.IGNORECASE,
+)
+
+
 def _parse_curated_abstract(
     candidate: DiscoveredSourceCandidate,
     *,
@@ -321,7 +330,7 @@ def _parse_curated_abstract(
     overlap: int,
 ) -> ParsedDocument:
     abstract_body = (candidate.abstract or "").strip()
-    if len(abstract_body) < 20:
+    if len(abstract_body) < MIN_ABSTRACT_CHARS or _PLACEHOLDER_ABSTRACT.fullmatch(abstract_body):
         raise DocumentIngestionError("Source has neither readable full text nor an abstract", code="empty_source_content")
 
     meta_lines = [f"Title: {candidate.title}"]
@@ -474,6 +483,10 @@ def _parse_discovered_pdf(path: Path, *, document_id: UUID, settings: Settings) 
     )
 
 
+def _parsed_text_chars(parsed: ParsedDocument) -> int:
+    return sum(len((node.text or "").strip()) for node in parsed.nodes)
+
+
 def _ingest_single_candidate(
     session: Session,
     candidate: DiscoveredSourceCandidate,
@@ -510,35 +523,111 @@ def _ingest_single_candidate(
     extension = ".web"
     raw_bytes = validated_url.encode("utf-8")
 
-    # 1. Try Open-Access PDF when explicitly available
-    if fetch_full_text and validated_pdf_url:
+    # 1. Try the open-access PDF the provider gave us.
+    abstract_chars = len((candidate.abstract or "").strip())
+    tried_pdf_urls: list[str] = []
+    used_pdf_url: str | None = None
+
+    def _try_pdf(pdf_url: str, pdf_bytes: bytes | None = None) -> ParsedDocument | None:
+        tried_pdf_urls.append(pdf_url)
         try:
-            pdf_bytes = (
-                prefetched_pdf_bytes
-                if prefetched_pdf_bytes is not None
-                else _download_open_access_pdf(
-                    validated_pdf_url,
+            if pdf_bytes is None:
+                pdf_bytes = _download_open_access_pdf(
+                    pdf_url,
                     max_bytes=settings.document_max_upload_bytes,
                     timeout_seconds=settings.discovery_timeout_seconds,
                     client=client,
                 )
-            )
             tmp_pdf = storage.root / f"_tmp_{doc_id.hex}.pdf"
             storage.root.mkdir(parents=True, exist_ok=True)
             tmp_pdf.write_bytes(pdf_bytes)
             try:
-                parsed = _parse_discovered_pdf(tmp_pdf, document_id=doc_id, settings=settings)
+                result = _parse_discovered_pdf(tmp_pdf, document_id=doc_id, settings=settings)
             finally:
                 tmp_pdf.unlink(missing_ok=True)
-            if parsed and parsed.nodes:
-                file_type = DocumentType.PDF
-                mime_type = "application/pdf"
-                content_level = ContentLevel.FULL_TEXT
-                extension = ".pdf"
-                raw_bytes = pdf_bytes
         except Exception as exc:
-            logger.info("OA PDF fetch/parse skipped for %s (%s); falling back cleanly", candidate.title, exc)
-            parsed = None
+            logger.info("OA PDF %s skipped for %s (%s)", pdf_url, candidate.title, exc)
+            return None
+        # A PDF that holds less text than the abstract (a cover page, a
+        # "download" stub) is not the paper.
+        if not result or not result.nodes or _parsed_text_chars(result) <= abstract_chars:
+            logger.info("OA PDF %s for %s had no usable text", pdf_url, candidate.title)
+            return None
+        nonlocal raw_bytes
+        raw_bytes = pdf_bytes
+        return result
+
+    if fetch_full_text and validated_pdf_url:
+        parsed = _try_pdf(validated_pdf_url, prefetched_pdf_bytes)
+        if parsed is not None:
+            used_pdf_url = validated_pdf_url
+
+    # 1b. The first link failed: look for the free full text in other places
+    # (landing page PDF links, OpenAlex, Unpaywall, then the article page).
+    landing_html: str | None = None
+    if parsed is None and fetch_full_text and candidate.provider not in {"wikipedia", "news"}:
+        own_client = client is None
+        lookup_client = client or httpx.Client(
+            timeout=httpx.Timeout(min(max(settings.discovery_timeout_seconds, 2.0), 8.0), connect=4.0),
+            follow_redirects=False,
+        )
+        try:
+            page = fulltext.fetch_landing_page(validated_url, lookup_client)
+            links = fulltext.pdf_links_on_page(page) if page else []
+            doi = normalize_doi(candidate.doi)
+            if doi:
+                links += fulltext.openalex_pdf_links(doi, lookup_client, mailto=settings.discovery_mailto)
+                links += fulltext.unpaywall_pdf_links(doi, lookup_client, mailto=settings.discovery_mailto)
+            fresh_links = [link for link in dict.fromkeys(links) if link not in tried_pdf_urls]
+            for link in fresh_links[: fulltext.MAX_PDF_LINKS]:
+                parsed = _try_pdf(link)
+                if parsed is not None:
+                    used_pdf_url = link
+                    break
+            if parsed is None and page is not None:
+                article = fulltext.article_sections(page)
+                if article is not None and sum(len(body) for _, body in article[1]) > abstract_chars:
+                    page_title, sections = article
+                    nodes = chunk_web_sections(
+                        doc_id,
+                        sections,
+                        chunk_size=settings.document_chunk_size,
+                        overlap=settings.document_chunk_overlap,
+                        page_title=page_title or candidate.title,
+                        source_url=page.url,
+                    )
+                    if nodes:
+                        parsed = ParsedDocument(
+                            document_id=doc_id,
+                            metadata=CanonicalMetadata(
+                                title=candidate.title,
+                                values={"source_url": page.url},
+                                provenance={"title": MetadataProvenance.EXTRACTED},
+                            ),
+                            page_count=1,
+                            parser_name="beautifulsoup-html",
+                            parser_version="1.0",
+                            ingestion_version=f"{settings.ingestion_version}:discovery-html",
+                            nodes=nodes,
+                        )
+                        landing_html = page.html
+        finally:
+            if own_client:
+                lookup_client.close()
+
+    if used_pdf_url is not None:
+        file_type = DocumentType.PDF
+        mime_type = "application/pdf"
+        content_level = ContentLevel.FULL_TEXT
+        extension = ".pdf"
+        validated_pdf_url = used_pdf_url
+    elif landing_html is not None:
+        # The full article as a web page: keep the page so it can be read again.
+        file_type = DocumentType.HTML
+        mime_type = "text/html"
+        content_level = ContentLevel.FULL_TEXT
+        extension = ".html"
+        raw_bytes = landing_html.encode("utf-8")
 
     # 2a. Fast structured MediaWiki API extraction for Wikipedia articles
     if parsed is None and fetch_full_text and candidate.provider == "wikipedia":
@@ -585,6 +674,13 @@ def _ingest_single_candidate(
                 ingestion_version=settings.ingestion_version,
             )
             content_level = ContentLevel.WEB_PAGE
+            if candidate.provider not in {"wikipedia", "news"} and not fulltext.is_substantial_text(
+                "\n".join(node.text for node in parsed.nodes)
+            ):
+                # A paper's landing page that only shows a login form or a
+                # teaser is not the paper.
+                logger.info("Web page for %s had no real article text", candidate.title)
+                parsed = None
         except Exception as exc:
             logger.info("Web fetch skipped for %s (%s); trying curated abstract", validated_url, exc)
             parsed = None
@@ -630,7 +726,8 @@ def _ingest_single_candidate(
         mime_type=mime_type,
         size=size,
         source_type=candidate.source_type,
-        source_uri=validated_pdf_url or validated_url,
+        # Only point at the PDF when that PDF is what we saved.
+        source_uri=used_pdf_url or validated_url,
         source_url=validated_url,
         content_level=content_level,
         checksum=checksum,

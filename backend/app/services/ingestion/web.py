@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import ipaddress
 import socket
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 from uuid import UUID
 
 from bs4 import BeautifulSoup
@@ -121,6 +121,42 @@ def validate_public_url(
             pass
 
     return raw
+
+
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+MAX_REDIRECTS = 5
+
+
+def get_following_safe_redirects(
+    client: httpx.Client,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    resolver: Callable[[str], list[str]] | None = None,
+    max_redirects: int = MAX_REDIRECTS,
+) -> httpx.Response:
+    """GET a public URL and follow redirects, checking every hop against the SSRF rules.
+
+    Servers often answer with a relative ``Location`` (``/journals/.../pdf``);
+    it is resolved against the current URL before it is checked.
+    """
+    target = validate_public_url(url, resolver=resolver)
+    response = client.get(target, headers=headers)
+    for _ in range(max_redirects):
+        if response.status_code not in REDIRECT_STATUSES:
+            return response
+        location = response.headers.get("location", "").strip()
+        if not location:
+            return response
+        target = validate_public_url(urljoin(str(response.url), location), resolver=resolver)
+        response = client.get(target, headers=headers)
+    if response.status_code in REDIRECT_STATUSES:
+        raise DocumentIngestionError(
+            "The link redirected too many times",
+            code="too_many_redirects",
+            status_code=422,
+        )
+    return response
 
 
 def extract_clean_html_sections(html: str) -> tuple[str | None, list[tuple[str | None, str]]]:
@@ -289,17 +325,12 @@ class WebsiteIngestionAdapter:
         # 2. Fallback to direct HTML fetch
         if not sections:
             try:
-                resp = self._client.get(
+                resp = get_following_safe_redirects(
+                    self._client,
                     validated,
                     headers={"User-Agent": "AIResearchAssistantBot/1.0"},
+                    resolver=self._dns_resolver,
                 )
-                if resp.status_code in {301, 302, 303, 307, 308}:
-                    redirect_target = resp.headers.get("location", "")
-                    validate_public_url(redirect_target, resolver=self._dns_resolver)
-                    resp = self._client.get(
-                        redirect_target,
-                        headers={"User-Agent": "AIResearchAssistantBot/1.0"},
-                    )
                 resp.raise_for_status()
             except AppError:
                 raise

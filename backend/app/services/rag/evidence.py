@@ -21,6 +21,7 @@ class EvidenceBuilder:
         char_budget: int = 0,
         max_items: int | None = None,
         min_extra_score: float = 0.0,
+        diversify: bool = False,
     ) -> list[EvidenceItem]:
         """Take the ``limit`` best chunks, then top up while space allows.
 
@@ -30,6 +31,8 @@ class EvidenceBuilder:
         further relevant chunks (score at least ``min_extra_score``) are added
         until the evidence reaches that many characters or ``max_items``.
         """
+        if diversify:
+            candidates = self._documents_first(candidates, limit=limit, min_score=min_extra_score)
         evidence: list[EvidenceItem] = []
         seen_chunks = set()
         seen_texts = set()
@@ -78,6 +81,34 @@ class EvidenceBuilder:
                 )
             )
         return evidence
+
+    @staticmethod
+    def _documents_first(
+        candidates: list[RetrievalCandidate],
+        *,
+        limit: int,
+        min_score: float,
+    ) -> list[RetrievalCandidate]:
+        """Move the best chunk of each document to the front.
+
+        With several sources found online, ranking by score alone can fill
+        the context from one long paper and leave the others unused. Each
+        document's best relevant chunk goes first (in rank order, up to
+        ``limit`` documents), then everything else keeps its order.
+        """
+        leaders: list[RetrievalCandidate] = []
+        seen_documents = set()
+        for candidate in candidates:
+            if len(leaders) >= limit:
+                break
+            if candidate.rerank_score is None or candidate.document_id in seen_documents:
+                continue
+            if leaders and candidate.rerank_score < min_score:
+                continue
+            seen_documents.add(candidate.document_id)
+            leaders.append(candidate)
+        leader_ids = {candidate.chunk_id for candidate in leaders}
+        return leaders + [candidate for candidate in candidates if candidate.chunk_id not in leader_ids]
 
 
 def evidence_is_sufficient(

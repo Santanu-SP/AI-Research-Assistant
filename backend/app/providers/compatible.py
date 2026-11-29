@@ -41,6 +41,10 @@ class OpenAICompatibleProviderAdapter(LLMProviderAdapter):
     def is_configured(self, api_key_override: str | None = None) -> bool:
         return bool(api_key_override or self.api_key)
 
+    def extra_payload(self, model: str) -> dict[str, object]:
+        """Provider-specific request fields (none by default)."""
+        return {}
+
     def generate(self, request: LLMRequest) -> LLMResponse:
         effective_key = request.api_key_override or self.api_key
         if not effective_key:
@@ -57,6 +61,7 @@ class OpenAICompatibleProviderAdapter(LLMProviderAdapter):
             "temperature": request.temperature,
             "stream": False,
         }
+        payload.update(self.extra_payload(model))
         headers = {
             "Authorization": f"Bearer {effective_key}",
             "Content-Type": "application/json",
@@ -114,6 +119,14 @@ class OpenAICompatibleProviderAdapter(LLMProviderAdapter):
 class GroqProviderAdapter(OpenAICompatibleProviderAdapter):
     provider_name = "groq"
     missing_key_env = "GROQ_API_KEY"
+
+    def extra_payload(self, model: str) -> dict[str, object]:
+        # gpt-oss models think before answering and the thinking counts
+        # against max_tokens. Low effort keeps most of the budget for the
+        # answer itself, so reports are not cut short.
+        if "gpt-oss" in model.lower():
+            return {"reasoning_effort": "low"}
+        return {}
 
     def __init__(
         self,

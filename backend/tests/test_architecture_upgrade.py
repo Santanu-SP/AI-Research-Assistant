@@ -1187,7 +1187,7 @@ def test_adaptive_fast_path_and_lexical_reranking_profile() -> None:
     assert complex_standard.settings.keyword_top_k == cfg.keyword_top_k == 24
     assert complex_standard.settings.hybrid_candidate_k == cfg.hybrid_candidate_k == 24
     assert complex_standard.settings.final_context_k == cfg.final_context_k == 8
-    assert complex_standard.settings.generation_max_new_tokens == cfg.generation_max_new_tokens == 768
+    assert complex_standard.settings.generation_max_new_tokens == cfg.generation_max_new_tokens == 1536
     assert complex_standard.provider_timeout_seconds == cfg.llm_provider_timeout_seconds
 
     deep_profile = resolve_execution_profile("What is FlashAttention?", ResearchDepth.DEEP, cfg)

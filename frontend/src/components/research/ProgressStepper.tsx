@@ -16,7 +16,7 @@ const STAGE_DETAIL: Record<ResearchProgressStage, string> = {
 
 // Runs that find their own sources online describe those two steps differently.
 const DISCOVERY_STAGE_DETAIL: Partial<Record<ResearchProgressStage, string>> = {
-  searching_sources: 'Searching OpenAlex, Crossref, arXiv and Wikipedia for trusted sources.',
+  searching_sources: 'Searching OpenAlex, Crossref, arXiv, Europe PMC, Semantic Scholar and Wikipedia for trusted sources.',
   finding_documents: 'Downloading and reading the sources it found. This can take a few minutes.',
 };
 

@@ -57,6 +57,10 @@ def _build_mock_transport(
         url = str(request.url)
         if requested_urls is not None:
             requested_urls.append(url)
+        if url.startswith("https://api.semanticscholar.org/"):
+            return httpx.Response(200, json={"data": []})
+        if url.startswith("https://www.ebi.ac.uk/europepmc/"):
+            return httpx.Response(200, json={"resultList": {"result": []}})
 
         if url in paywalled:
             return httpx.Response(403, text="Subscription required")

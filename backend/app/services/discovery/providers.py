@@ -1,4 +1,8 @@
-"""Curated external source connectors for Controlled Discovery (OpenAlex, Crossref, arXiv, Wikipedia)."""
+"""Curated external source connectors for Controlled Discovery.
+
+Scholarly: OpenAlex, Crossref, arXiv, Semantic Scholar and Europe PMC (PubMed).
+Context: Wikipedia and reputable news.
+"""
 
 from __future__ import annotations
 
@@ -663,6 +667,178 @@ def search_arxiv(
     return candidates
 
 
+def search_europe_pmc(
+    query: str,
+    *,
+    limit: int = 5,
+    timeout_seconds: float = 12.0,
+    client: httpx.Client | None = None,
+) -> list[DiscoveredSourceCandidate]:
+    """Peer-reviewed papers from Europe PMC (covers PubMed and PubMed Central). No key needed."""
+    terms = _core_query_tokens(query)[:6]
+    core = " AND ".join(terms) if len(terms) >= 2 else query.strip()
+    params = {
+        "query": f"({core}) AND (HAS_ABSTRACT:y OR OPEN_ACCESS:y)",
+        "format": "json",
+        "resultType": "core",
+        "pageSize": min(max(limit, 1), 10),
+    }
+    own_client = client is None
+    active = client or httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=5.0))
+    try:
+        resp = active.get(
+            "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+            params=params,
+            headers=_build_headers(None),
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    finally:
+        if own_client:
+            active.close()
+
+    candidates: list[DiscoveredSourceCandidate] = []
+    for item in ((payload.get("resultList") or {}).get("result")) or []:
+        title = " ".join(_TAG_RE.sub(" ", str(item.get("title") or "")).split()).strip().rstrip(".")
+        if not title:
+            continue
+        abstract = " ".join(_TAG_RE.sub(" ", str(item.get("abstractText") or "")).split()).strip() or None
+        doi = normalize_doi(item.get("doi"))
+        pmcid = str(item.get("pmcid") or "").strip() or None
+        pmid = str(item.get("pmid") or "").strip() or None
+        is_oa = str(item.get("isOpenAccess") or "").upper() == "Y"
+        pdf_url: str | None = None
+        for entry in ((item.get("fullTextUrlList") or {}).get("fullTextUrl")) or []:
+            style = str(entry.get("documentStyle") or "").lower()
+            availability = str(entry.get("availability") or "").lower()
+            url = str(entry.get("url") or "").strip()
+            if style == "pdf" and url.startswith("https://") and ("open" in availability or "free" in availability):
+                pdf_url = url
+                break
+        if pdf_url is None and is_oa and pmcid:
+            pdf_url = f"https://europepmc.org/articles/{pmcid}?pdf=render"
+        if pmcid:
+            landing = f"https://europepmc.org/article/PMC/{pmcid}"
+        elif pmid:
+            landing = f"https://europepmc.org/article/MED/{pmid}"
+        elif doi:
+            landing = f"https://doi.org/{doi}"
+        else:
+            continue
+        if not abstract and not pdf_url:
+            continue
+        journal = ((item.get("journalInfo") or {}).get("journal") or {}).get("title")
+        venue = str(journal or (item.get("bookOrReportDetails") or {}).get("publisher") or "").strip() or None
+        authors = [
+            name.strip()
+            for name in str(item.get("authorString") or "").rstrip(".").split(",")
+            if name.strip()
+        ][:12]
+        is_preprint = str(item.get("source") or "").upper() == "PPR"
+        candidates.append(
+            DiscoveredSourceCandidate(
+                candidate_id=_candidate_id("europepmc", doi or pmcid or pmid or title),
+                provider="europepmc",
+                trust_tier="preprint" if is_preprint else "peer-reviewed",
+                source_type=SourceType.DOI if doi else SourceType.WEB_PAGE,
+                content_level=ContentLevel.FULL_TEXT if pdf_url else ContentLevel.ABSTRACT,
+                title=title[:1000],
+                authors=authors,
+                publication_year=_year_from_int(item.get("pubYear")),
+                publisher=venue[:300] if venue else "Europe PMC",
+                abstract=abstract[:20_000] if abstract else None,
+                doi=doi,
+                url=landing[:2048],
+                open_access_pdf_url=pdf_url[:2048] if pdf_url else None,
+                citation_count=int(item["citedByCount"]) if str(item.get("citedByCount") or "").isdigit() else None,
+                is_open_access=is_oa or bool(pdf_url),
+            )
+        )
+    return candidates
+
+
+def search_semantic_scholar(
+    query: str,
+    *,
+    limit: int = 5,
+    timeout_seconds: float = 12.0,
+    api_key: str | None = None,
+    client: httpx.Client | None = None,
+) -> list[DiscoveredSourceCandidate]:
+    """Papers from Semantic Scholar. Works without a key (shared, rate-limited pool)."""
+    params = {
+        "query": query.strip()[:300],
+        "limit": min(max(limit, 1), 10),
+        "fields": "title,abstract,year,venue,authors,citationCount,openAccessPdf,externalIds,url,publicationTypes",
+    }
+    headers = _build_headers(None)
+    if api_key:
+        headers["x-api-key"] = api_key
+    own_client = client is None
+    active = client or httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=5.0))
+    try:
+        resp = active.get("https://api.semanticscholar.org/graph/v1/paper/search", params=params, headers=headers)
+        if api_key and resp.status_code in {401, 403}:
+            headers.pop("x-api-key", None)
+            resp = active.get("https://api.semanticscholar.org/graph/v1/paper/search", params=params, headers=headers)
+        resp.raise_for_status()
+        payload = resp.json()
+    finally:
+        if own_client:
+            active.close()
+
+    candidates: list[DiscoveredSourceCandidate] = []
+    for paper in payload.get("data") or []:
+        title = " ".join(str(paper.get("title") or "").split()).strip()
+        if not title:
+            continue
+        abstract = " ".join(str(paper.get("abstract") or "").split()).strip() or None
+        external = paper.get("externalIds") or {}
+        doi = normalize_doi(external.get("DOI"))
+        arxiv_id = str(external.get("ArXiv") or "").strip() or None
+        pdf_info = paper.get("openAccessPdf") or {}
+        pdf_url = str(pdf_info.get("url") or "").strip() or None
+        if pdf_url and not pdf_url.startswith("https://"):
+            pdf_url = None
+        if pdf_url is None and arxiv_id:
+            pdf_url = f"https://arxiv.org/pdf/{arxiv_id}"
+        if not abstract and not pdf_url:
+            continue
+        landing = (
+            f"https://doi.org/{doi}" if doi else str(paper.get("url") or "").strip()
+        )
+        if not landing.startswith("https://"):
+            continue
+        venue = str(paper.get("venue") or "").strip() or None
+        types = [str(t).lower() for t in (paper.get("publicationTypes") or [])]
+        is_preprint = bool(arxiv_id and not doi) or (venue or "").lower() in {"arxiv", "arxiv.org", "biorxiv", "medrxiv"}
+        authors = [
+            str(author.get("name")).strip()
+            for author in (paper.get("authors") or [])[:12]
+            if author and author.get("name")
+        ]
+        candidates.append(
+            DiscoveredSourceCandidate(
+                candidate_id=_candidate_id("semanticscholar", doi or arxiv_id or str(paper.get("paperId") or title)),
+                provider="semanticscholar",
+                trust_tier="preprint" if is_preprint else ("peer-reviewed" if doi or "journalarticle" in types else "preprint"),
+                source_type=SourceType.DOI if doi else SourceType.WEB_PAGE,
+                content_level=ContentLevel.FULL_TEXT if pdf_url else ContentLevel.ABSTRACT,
+                title=title[:1000],
+                authors=authors,
+                publication_year=_year_from_int(paper.get("year")),
+                publisher=venue[:300] if venue else None,
+                abstract=abstract[:20_000] if abstract else None,
+                doi=doi,
+                url=landing[:2048],
+                open_access_pdf_url=(canonical_arxiv_pdf_url(pdf_url) or pdf_url)[:2048] if pdf_url else None,
+                citation_count=int(paper["citationCount"]) if isinstance(paper.get("citationCount"), int) else None,
+                is_open_access=bool(pdf_url),
+            )
+        )
+    return candidates
+
+
 def _parse_news_pubdate(raw_date: str | None) -> tuple[int | None, str | None]:
     if not raw_date:
         return None, None
@@ -976,7 +1152,64 @@ def _merge_candidates(
 
 
 def _provider_priority(provider: DiscoveryProviderName) -> int:
-    return {"openalex": 4, "crossref": 3, "arxiv": 2, "wikipedia": 1, "news": 1}.get(provider, 0)
+    return {
+        "openalex": 4,
+        "semanticscholar": 4,
+        "europepmc": 4,
+        "crossref": 3,
+        "arxiv": 2,
+        "wikipedia": 1,
+        "news": 1,
+    }.get(provider, 0)
+
+
+_SCHOLARLY_PROVIDERS: frozenset[str] = frozenset(
+    {"openalex", "crossref", "arxiv", "semanticscholar", "europepmc"}
+)
+
+# Hosts that are not trustworthy evidence for a research answer: homework and
+# document-sharing sites, content farms, and known predatory publishers.
+JUNK_SOURCE_DOMAINS: frozenset[str] = frozenset(
+    {
+        "academia.edu", "brainly.com", "brainly.in", "chegg.com", "coursehero.com",
+        "ipl.org", "medium.com", "pinterest.com", "quora.com", "reddit.com",
+        "scribd.com", "slideshare.net", "studocu.com", "ukessays.com", "gradesaver.com",
+        "bartleby.com", "123helpme.com", "papersowl.com", "kibin.com",
+        "omicsonline.org", "omicsgroup.org", "scirp.org", "waset.org", "ijsr.net",
+        "ijert.org", "ijraset.com", "jetir.org", "ijcrt.org", "ijariit.com",
+    }
+)
+
+
+def is_junk_source(url: str | None) -> bool:
+    host = (urlparse(url or "").hostname or "").lower().rstrip(".")
+    return bool(host) and any(host == d or host.endswith(f".{d}") for d in JUNK_SOURCE_DOMAINS)
+
+
+def _recency_bonus(candidate: DiscoveredSourceCandidate) -> float:
+    """Newer scholarly work ranks a little higher; old classics still rank by citations."""
+    if candidate.provider not in _SCHOLARLY_PROVIDERS or not candidate.publication_year:
+        return 0.0
+    age = max(0, time.gmtime().tm_year - candidate.publication_year)
+    if age <= 3:
+        return 1.5
+    if age <= 7:
+        return 1.0
+    if age <= 15:
+        return 0.4
+    return 0.0
+
+
+def _venue_bonus(candidate: DiscoveredSourceCandidate) -> float:
+    """Peer-reviewed papers with a named journal or conference and a DOI."""
+    if candidate.provider not in _SCHOLARLY_PROVIDERS:
+        return 0.0
+    bonus = 0.0
+    if candidate.trust_tier == "peer-reviewed" and candidate.publisher and candidate.doi:
+        bonus += 1.0
+    if candidate.abstract and len(candidate.abstract) >= 400:
+        bonus += 0.5
+    return bonus
 
 
 def _evaluate_candidate(
@@ -1024,8 +1257,12 @@ def _evaluate_candidate(
             wiki_topic_bonus = 4.5
 
     citation_bonus = math.log1p(max(0, candidate.citation_count or 0)) * 0.45
+    recency_bonus = _recency_bonus(candidate)
+    venue_bonus = _venue_bonus(candidate)
     score = (
         tier_score
+        + recency_bonus
+        + venue_bonus
         + full_text_bonus
         + phrase_bonus
         + title_overlap
@@ -1097,7 +1334,15 @@ def _note_provider_failure(name: str, exc: Exception, errors: list[str]) -> None
 # Results kept for each provider before the rest are filled by score, so
 # encyclopedia and news hits are not always pushed out by scholarly papers.
 _RESERVED_SLOT_MIN_SCORE = 5.0
-_RESERVED_SLOT_ORDER: tuple[str, ...] = ("openalex", "crossref", "arxiv", "wikipedia", "news")
+_RESERVED_SLOT_ORDER: tuple[str, ...] = (
+    "openalex",
+    "semanticscholar",
+    "europepmc",
+    "crossref",
+    "arxiv",
+    "wikipedia",
+    "news",
+)
 
 
 def _diverse_top(scored: list[tuple[float, DiscoveredSourceCandidate]], limit: int) -> list[DiscoveredSourceCandidate]:
@@ -1171,6 +1416,7 @@ def search_curated_sources(
     timeout = min(float(settings.discovery_timeout_seconds if settings else 8.0), 8.0)
     mailto = settings.discovery_mailto if settings else None
     openalex_api_key = settings.openalex_api_key if settings else None
+    semantic_scholar_key = settings.semantic_scholar_api_key if settings else None
     per_provider = min(max(limit, 3), 8)
 
     tasks: dict[str, Any] = {}
@@ -1189,6 +1435,18 @@ def search_curated_sources(
         tasks["arxiv"] = lambda: search_arxiv(
             distilled, limit=min(per_provider, 5), timeout_seconds=timeout, client=client
         )
+        if settings is None or settings.discovery_semantic_scholar_enabled:
+            tasks["semanticscholar"] = lambda: search_semantic_scholar(
+                distilled,
+                limit=min(per_provider, 6),
+                timeout_seconds=timeout,
+                api_key=semantic_scholar_key,
+                client=client,
+            )
+        if settings is None or settings.discovery_europe_pmc_enabled:
+            tasks["europepmc"] = lambda: search_europe_pmc(
+                distilled, limit=min(per_provider, 5), timeout_seconds=timeout, client=client
+            )
     if scope in {"all", "web"}:
         tasks["wikipedia"] = lambda: search_wikipedia(
             wiki_query, limit=min(per_provider, 4), timeout_seconds=timeout, client=client
@@ -1252,6 +1510,8 @@ def search_curated_sources(
     scored: list[tuple[float, DiscoveredSourceCandidate]] = []
     for item in deduped:
         if _is_nsfw_candidate(item, raw_query_tokens):
+            continue
+        if is_junk_source(item.url) or is_junk_source(item.open_access_pdf_url):
             continue
         score, title_hits, any_hits, subject_len = _evaluate_candidate(
             item, core_terms, subject_terms, subject_phrase

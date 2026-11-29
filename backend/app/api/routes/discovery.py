@@ -29,7 +29,9 @@ def discovery_status(request: Request, user: CurrentUser) -> DiscoveryStatusResp
     return DiscoveryStatusResponse(
         enabled=bool(settings.discovery_enabled),
         scopes=["all", "scholarly", "web"],
-        providers=["openalex", "crossref", "arxiv", "wikipedia", "news"],
+        providers=[
+            "openalex", "crossref", "arxiv", "semanticscholar", "europepmc", "wikipedia", "news"
+        ],
         auto_import_limit=settings.discovery_auto_import_limit,
     )
 
