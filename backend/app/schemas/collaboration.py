@@ -51,7 +51,7 @@ class EmailInviteCreateRequest(ApiSchema):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     email: str = Field(min_length=3, max_length=320)
-    role: InviteRoleLiteral = "editor"
+    role: InviteRoleLiteral = "viewer"
 
     @field_validator("email")
     @classmethod
@@ -73,7 +73,7 @@ class EmailInviteResultResponse(ApiSchema):
 class LinkInviteCreateRequest(ApiSchema):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    role: InviteRoleLiteral = "editor"
+    role: InviteRoleLiteral = "viewer"
     expires_in_hours: int | None = Field(default=168, ge=1, le=720)
     max_uses: int | None = Field(default=None, ge=1, le=500)
 

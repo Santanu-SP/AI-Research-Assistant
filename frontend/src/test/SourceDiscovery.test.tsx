@@ -70,6 +70,7 @@ const renderNewResearch = () =>
 describe('Controlled Discovery UI', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.clear();
     vi.spyOn(byokService, 'getModelsStatus').mockResolvedValue(modelsStatus as never);
     vi.spyOn(documentsService, 'getDocuments').mockResolvedValue(makeDocumentList([]));
   });
@@ -314,6 +315,20 @@ describe('Controlled Discovery UI', () => {
     expect(startSpy.mock.calls[0][0]).toMatchObject({ researchDepth: 'quick', autoDiscover: true });
     expect(querySpy).not.toHaveBeenCalled();
     expect(await screen.findByText('Progress page')).toBeInTheDocument();
+  });
+
+  it('remembers the online discovery switch on New Research', async () => {
+    renderNewResearch();
+    const toggle = await screen.findByRole('switch', { name: 'Enable trusted online discovery' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    expect(window.localStorage.getItem('ara.newResearchFindOnline')).toBe('1');
+    cleanup();
+
+    renderNewResearch();
+    expect(
+      await screen.findByRole('switch', { name: 'Enable trusted online discovery' }),
+    ).toHaveAttribute('aria-checked', 'true');
   });
 
   it('shows the finding sources step in plain words on the progress page', () => {

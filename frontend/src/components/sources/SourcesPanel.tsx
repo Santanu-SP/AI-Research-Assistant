@@ -7,6 +7,8 @@ import { useAuth } from '../../app/AuthContext';
 
 interface SourcesPanelProps {
   reportId: string;
+  /** View-only collaborators can read notes but not change them. */
+  notesReadOnly?: boolean;
   sources: SourceResponse[];
   selectedSourceNumber: number;
   onSelectSource: (number: number) => void;
@@ -16,6 +18,7 @@ interface SourcesPanelProps {
 
 export const SourcesPanel: React.FC<SourcesPanelProps> = ({
   reportId,
+  notesReadOnly = false,
   sources,
   selectedSourceNumber,
   onSelectSource,
@@ -32,18 +35,27 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({
   });
 
   useEffect(() => {
+    if (notesReadOnly) return;
     try { window.localStorage.setItem(notesKey, notes); } catch { /* Storage may be unavailable. */ }
-  }, [notes, notesKey]);
+  }, [notes, notesKey, notesReadOnly]);
 
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Auto-scroll selected source into view when selected
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Bring the selected source into view inside this panel's own list. Only
+  // the list scrolls; scrolling the whole page here made the report jump.
   useEffect(() => {
-    if (selectedSourceNumber) {
-      const el = document.getElementById(`source-${selectedSourceNumber}`);
-      if (el && typeof el.scrollIntoView === 'function') {
-        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
+    const list = listRef.current;
+    if (!selectedSourceNumber || !list) return;
+    const el = list.querySelector<HTMLElement>(`[data-source-number="${selectedSourceNumber}"]`);
+    if (!el) return;
+    const listBox = list.getBoundingClientRect();
+    const itemBox = el.getBoundingClientRect();
+    if (itemBox.top < listBox.top) {
+      list.scrollTop -= listBox.top - itemBox.top + 8;
+    } else if (itemBox.bottom > listBox.bottom) {
+      list.scrollTop += itemBox.bottom - listBox.bottom + 8;
     }
   }, [selectedSourceNumber]);
 
@@ -155,18 +167,23 @@ export const SourcesPanel: React.FC<SourcesPanelProps> = ({
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4">
+      <div ref={listRef} className="flex-1 overflow-y-auto p-4">
         {activeTab === 'notes' ? (
           <div className="h-full flex flex-col">
             <textarea
               aria-label="Research notes"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
+              readOnly={notesReadOnly}
               className="field flex-1 text-xs leading-relaxed resize-none"
-              placeholder="Notes for yourself: open questions, things to check, follow-ups…"
+              placeholder={
+                notesReadOnly
+                  ? 'You have view-only access, so notes are turned off for this report.'
+                  : 'Notes for yourself: open questions, things to check, follow-ups…'
+              }
             />
             <div className="text-[11px] text-ink-muted mt-2 flex items-center justify-between">
-              <span>Saved in this browser</span>
+              <span>{notesReadOnly ? 'View only: notes cannot be edited' : 'Private notes, saved only in this browser'}</span>
               <span>{notes.length} characters</span>
             </div>
           </div>

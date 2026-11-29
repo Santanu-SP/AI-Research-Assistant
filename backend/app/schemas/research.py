@@ -138,3 +138,5 @@ class ResearchProgressResponse(ApiSchema):
     documents_preparing: int = Field(default=0, ge=0)
     # True when the run finds its own sources online before answering.
     auto_discover: bool = False
+    # The caller's role, so the page can hide Pause and Edit for viewers.
+    my_role: CollaboratorRole = CollaboratorRole.VIEWER

@@ -22,6 +22,8 @@ def main() -> None:
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout_seconds,
+        pool_recycle=settings.db_pool_recycle_seconds,
+        pool_use_lifo=settings.db_pool_use_lifo,
     )
     worker = JobWorker(create_session_factory(engine), settings)
     stopped = threading.Event()

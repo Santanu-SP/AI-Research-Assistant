@@ -18,6 +18,12 @@ import { documentsBlockedReason } from '../lib/researchDocuments';
 import { ApiError } from '../services/api';
 import { Document } from '../types/document';
 import { getDiscoveryErrorMessage } from '../services/discovery.service';
+import {
+  loadNewResearchFindOnline,
+  loadNewResearchScope,
+  saveNewResearchFindOnline,
+  saveNewResearchScope,
+} from '../lib/projectDiscovery';
 
 const ALL_DOCUMENTS = { all: true } as const;
 
@@ -44,8 +50,8 @@ export const NewResearch: React.FC = () => {
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
   const [knownDocs, setKnownDocs] = useState<Record<string, Document>>({});
   const [promptDraft, setPromptDraft] = useState('');
-  const [autoDiscover, setAutoDiscover] = useState(false);
-  const [discoveryScope, setDiscoveryScope] = useState<DiscoveryScope>('all');
+  const [autoDiscover, setAutoDiscover] = useState(loadNewResearchFindOnline);
+  const [discoveryScope, setDiscoveryScope] = useState<DiscoveryScope>(loadNewResearchScope);
   // Set synchronously so a double click or Ctrl+Enter pressed twice can't
   // send the same question before React re-renders the disabled button.
   const submitting = useRef(false);
@@ -56,8 +62,8 @@ export const NewResearch: React.FC = () => {
     setAttachedIds([]);
     setKnownDocs({});
     setPromptDraft('');
-    setAutoDiscover(false);
-    setDiscoveryScope('all');
+    setAutoDiscover(loadNewResearchFindOnline());
+    setDiscoveryScope(loadNewResearchScope());
   }, [location.key]);
 
   const attachedDocuments = useMemo(() => {
@@ -212,10 +218,14 @@ export const NewResearch: React.FC = () => {
               autoDiscover={autoDiscover}
               onAutoDiscoverChange={(enabled) => {
                 setAutoDiscover(enabled);
+                saveNewResearchFindOnline(enabled);
                 setCreateError(null);
               }}
               discoveryScope={discoveryScope}
-              onDiscoveryScopeChange={setDiscoveryScope}
+              onDiscoveryScopeChange={(scope) => {
+                setDiscoveryScope(scope);
+                saveNewResearchScope(scope);
+              }}
               className="order-2 min-w-0 lg:order-none lg:sticky lg:top-20 lg:mt-[7.5rem] lg:max-h-[calc(100vh-7rem)]"
             />
           </div>

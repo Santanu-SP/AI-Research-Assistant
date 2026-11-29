@@ -13,6 +13,31 @@ services:
     restart: unless-stopped
     init: true
 
+  # Optional separate background worker (uploads, online discovery, research).
+  # Start it with: docker compose --profile worker ... up -d
+  # and set WORKER_ENABLED=false in .env so the API container only serves
+  # requests. Without the profile, the API container keeps running the
+  # worker threads itself, exactly as before.
+  worker:
+    profiles: ["worker"]
+    build:
+      context: ../..
+      dockerfile: Dockerfile.vultr
+    env_file:
+      - ../../.env
+    environment:
+      WORKER_ENABLED: "true"
+    command: ["python", "-m", "app.worker"]
+    volumes:
+      - hf_cache:/home/appuser/.cache
+      - uploads_cache:/app/backend/data/uploads
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - backend
+
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped

@@ -18,7 +18,7 @@ export const ExpandedSource: React.FC<ExpandedSourceProps> = ({ source }) => {
 
   return (
     <div
-      id={`source-${source.number}`}
+      data-source-number={source.number}
       className="rounded-lg border border-accent-line bg-panel p-4 shadow-sm ring-1 ring-accent-line"
     >
       <div className="flex items-center justify-between gap-2 mb-1.5 text-xs">

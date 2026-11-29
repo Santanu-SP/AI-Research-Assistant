@@ -668,6 +668,7 @@ export const ResearchReportPage: React.FC = () => {
         <aside className="sticky top-14 hidden h-[calc(100vh-3.5rem)] w-[380px] shrink-0 self-start xl:block">
           <SourcesPanel
             reportId={report.id}
+            notesReadOnly={!canEdit}
             sources={sources}
             selectedSourceNumber={selectedSourceNumber}
             onSelectSource={setSelectedSourceNumber}
@@ -684,6 +685,7 @@ export const ResearchReportPage: React.FC = () => {
           <div className="relative z-10 ml-auto h-full w-full max-w-sm bg-panel shadow-xl">
             <SourcesPanel
               reportId={report.id}
+              notesReadOnly={!canEdit}
               sources={sources}
               selectedSourceNumber={selectedSourceNumber}
               onSelectSource={setSelectedSourceNumber}

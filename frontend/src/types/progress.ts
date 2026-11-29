@@ -1,3 +1,5 @@
+import type { CollaboratorRole } from './collaboration';
+
 export type ResearchStatus = 'completed' | 'researching' | 'draft' | 'failed';
 export type ResearchDepth = 'quick' | 'standard' | 'deep';
 export type ResearchProgressStage =
@@ -50,6 +52,8 @@ export interface ResearchProgressResponse {
   documentsPreparing?: number;
   /** True when the run finds its own sources online before answering. */
   autoDiscover?: boolean;
+  /** The signed-in user's role on this run; viewers cannot pause or edit it. */
+  myRole?: CollaboratorRole;
 }
 
 export type ModelFailureType = 'quota' | 'auth' | 'timeout' | 'unavailable' | 'other';
