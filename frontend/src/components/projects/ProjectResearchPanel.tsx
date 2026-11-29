@@ -413,7 +413,11 @@ export const ProjectResearchPanel: React.FC<ProjectResearchPanelProps> = ({
                   isLoading={researchState === 'submitting'}
                 >
                   <Send className="h-4 w-4" />
-                  {researchState === 'submitting' ? 'Researching…' : 'Research'}
+                  {researchState === 'submitting'
+                    ? 'Researching…'
+                    : findOnline
+                      ? 'Research + search online'
+                      : 'Research'}
                 </PrimaryButton>
               </div>
             </div>

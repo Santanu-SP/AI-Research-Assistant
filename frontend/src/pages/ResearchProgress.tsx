@@ -145,6 +145,8 @@ export const ResearchProgressPage: React.FC = () => {
   const isFailed = progress.status === 'failed';
   const isPaused = isFailed && progress.failureReason === 'paused';
   const isActive = progress.status === 'researching' || progress.status === 'draft';
+  // Older servers do not send a role; keep the controls for them.
+  const canEdit = !progress.myRole || progress.myRole === 'owner' || progress.myRole === 'editor';
   const trimmedDraft = draftQuestion.trim();
 
   const statusLabel = isCompleted
@@ -249,7 +251,7 @@ export const ResearchProgressPage: React.FC = () => {
               {progress.question}
             </h1>
 
-            {isActive && !editingQuestion && (
+            {isActive && canEdit && !editingQuestion && (
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -276,7 +278,7 @@ export const ResearchProgressPage: React.FC = () => {
               </div>
             )}
 
-            {isActive && editingQuestion && (
+            {isActive && canEdit && editingQuestion && (
               <form
                 onSubmit={(event) => void handleEditSubmit(event)}
                 className="mt-4 max-w-2xl rounded-xl border border-line bg-panel p-4 shadow-xs"
@@ -329,7 +331,7 @@ export const ResearchProgressPage: React.FC = () => {
               </p>
             )}
 
-            {isFailed && (
+            {isFailed && canEdit && (
               <RunRecovery
                 key={progress.updatedAt}
                 progress={progress}
@@ -339,6 +341,12 @@ export const ResearchProgressPage: React.FC = () => {
                   setRunKey((value) => value + 1);
                 }}
               />
+            )}
+
+            {!canEdit && (
+              <p className="mt-4 text-[13px] text-ink-muted">
+                You have view-only access, so only the owner or an editor can pause, edit or restart this run.
+              </p>
             )}
           </div>
 

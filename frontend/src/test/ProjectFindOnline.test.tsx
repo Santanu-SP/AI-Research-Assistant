@@ -53,6 +53,7 @@ describe('Also find sources online in a project', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    window.sessionStorage.clear();
   });
   afterEach(() => cleanup());
 
@@ -72,7 +73,8 @@ describe('Also find sources online in a project', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Also find sources online' }));
     expect(screen.getByText(/plus trusted sources found online/)).toBeInTheDocument();
     askQuestion('How does sleep help memory?');
-    const button = screen.getByRole('button', { name: 'Research' });
+    // The button says out loud that online search is on.
+    const button = screen.getByRole('button', { name: 'Research + search online' });
     expect(button).toBeEnabled();
     fireEvent.click(button);
 
@@ -106,7 +108,7 @@ describe('Also find sources online in a project', () => {
     expect(startResearchJobMock).not.toHaveBeenCalled();
   });
 
-  it('remembers the switch for each project', () => {
+  it('remembers the switch for each project only while the tab is open', () => {
     renderPanel();
     fireEvent.click(screen.getByRole('switch', { name: 'Also find sources online' }));
     cleanup();
@@ -119,6 +121,20 @@ describe('Also find sources online in a project', () => {
       </MemoryRouter>,
     );
     expect(screen.getByRole('switch', { name: 'Also find sources online' })).toHaveAttribute('aria-checked', 'false');
+    cleanup();
+
+    // A new visit (fresh tab) starts with the switch off again.
+    window.sessionStorage.clear();
+    renderPanel();
+    expect(screen.getByRole('switch', { name: 'Also find sources online' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('ignores an old saved value so the switch is never on by surprise', () => {
+    window.localStorage.setItem('ara.projectFindOnline.proj-find', '1');
+    renderPanel();
+    expect(screen.getByRole('switch', { name: 'Also find sources online' })).toHaveAttribute('aria-checked', 'false');
+    expect(window.localStorage.getItem('ara.projectFindOnline.proj-find')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Research + search online' })).not.toBeInTheDocument();
   });
 
   it('is not offered to view-only members', () => {

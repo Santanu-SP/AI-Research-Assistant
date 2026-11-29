@@ -168,6 +168,22 @@ describe('Research pause and edit question controls', () => {
     expect(await screen.findByText('Research paused')).toBeInTheDocument();
   });
 
+  it('hides pause and edit from view-only members on the progress page', async () => {
+    getProgressMock.mockResolvedValue(activeProgress({ myRole: 'viewer' }));
+
+    render(
+      <MemoryRouter initialEntries={['/research/res-1/progress']}>
+        <Routes>
+          <Route path="/research/:id/progress" element={<ResearchProgressPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/You have view-only access/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^pause$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /edit question/i })).not.toBeInTheDocument();
+  });
+
   it('allows an editor to edit the question on a completed ResearchReportPage', async () => {
     getReportMock.mockResolvedValue({
       report: {

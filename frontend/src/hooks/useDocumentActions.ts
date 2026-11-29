@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { Document } from '../types/document';
 import { documentsService, getDocumentErrorMessage } from '../services/documents.service';
 import { useToast } from '../app/ToastContext';
+import { openDocumentOrLink } from '../lib/documentLinks';
 
 /** Open, retry and remove actions shared by every document list. */
 export function useDocumentActions(onChange: () => void) {
@@ -50,7 +51,7 @@ export function useDocumentActions(onChange: () => void) {
     [onChange, addToast],
   );
 
-  const open = useCallback((doc: Document) => setViewing(doc), []);
+  const open = useCallback((doc: Document) => openDocumentOrLink(doc, setViewing), []);
   const close = useCallback(() => setViewing(null), []);
 
   return { viewing, open, close, remove, retry, deletingId, retryingId };

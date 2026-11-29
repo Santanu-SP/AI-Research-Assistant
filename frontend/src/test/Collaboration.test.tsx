@@ -197,17 +197,19 @@ describe('Multi-user collaboration & realtime UI', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /^Invite$/i }));
 
+    // New invites start as view-only unless the owner picks a higher role.
     await waitFor(() =>
-      expect(emailSpy).toHaveBeenCalledWith('project', 'proj-1', 'bob@example.com', 'editor'),
+      expect(emailSpy).toHaveBeenCalledWith('project', 'proj-1', 'bob@example.com', 'viewer'),
     );
 
+    expect(screen.getByLabelText('Invite link role')).toHaveValue('viewer');
     fireEvent.change(screen.getByLabelText('Invite link role'), {
-      target: { value: 'viewer' },
+      target: { value: 'editor' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Create link/i }));
 
     await waitFor(() =>
-      expect(linkSpy).toHaveBeenCalledWith('project', 'proj-1', 'viewer'),
+      expect(linkSpy).toHaveBeenCalledWith('project', 'proj-1', 'editor'),
     );
     expect(screen.getByLabelText('Generated invite link')).toHaveValue(
       `${window.location.origin}/join/share-tok-2`,

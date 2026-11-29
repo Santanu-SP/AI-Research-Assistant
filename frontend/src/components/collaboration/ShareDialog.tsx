@@ -63,10 +63,10 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({
   const [invites, setInvites] = useState<CollaborationInvite[]>([]);
 
   const [email, setEmail] = useState('');
-  const [emailRole, setEmailRole] = useState<InviteRole>('editor');
+  const [emailRole, setEmailRole] = useState<InviteRole>('viewer');
   const [invitingEmail, setInvitingEmail] = useState(false);
 
-  const [linkRole, setLinkRole] = useState<InviteRole>('editor');
+  const [linkRole, setLinkRole] = useState<InviteRole>('viewer');
   const [creatingLink, setCreatingLink] = useState(false);
   const [latestLink, setLatestLink] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);

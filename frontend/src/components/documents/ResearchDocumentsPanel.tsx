@@ -11,6 +11,7 @@ import { DocumentViewer } from './DocumentViewer';
 import { LibraryPickerDialog } from './LibraryPickerDialog';
 import { SourceDiscoveryDialog } from './SourceDiscoveryDialog';
 import { useToast } from '../../app/ToastContext';
+import { openDocumentOrLink } from '../../lib/documentLinks';
 
 interface ResearchDocumentsPanelProps {
   /** Every document the user has; used to show status and for the picker. */
@@ -260,7 +261,7 @@ export const ResearchDocumentsPanel: React.FC<ResearchDocumentsPanelProps> = ({
                 <SourceCard
                   compact
                   document={doc}
-                  onOpen={setViewing}
+                  onOpen={(doc) => openDocumentOrLink(doc, setViewing)}
                   onRemove={(id) => onChange(attachedIds.filter((item) => item !== id))}
                 />
               </div>

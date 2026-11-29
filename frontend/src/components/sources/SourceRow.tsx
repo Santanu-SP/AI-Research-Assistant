@@ -9,7 +9,7 @@ interface SourceRowProps {
 export const SourceRow: React.FC<SourceRowProps> = ({ source, onSelect }) => {
   return (
     <button
-      id={`source-${source.number}`}
+      data-source-number={source.number}
       type="button"
       onClick={() => onSelect(source.number)}
       className="group w-full cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-left transition-colors hover:border-line hover:bg-subtle/60"
