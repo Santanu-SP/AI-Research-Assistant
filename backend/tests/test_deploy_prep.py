@@ -434,3 +434,59 @@ def test_requirements_prod_lite_excludes_heavy_ml_and_includes_runtime_deps() ->
         assert all(heavy not in pkg for pkg in packages), f"Unexpected heavy package: {heavy}"
     for required in ("fastapi", "uvicorn", "sqlalchemy", "alembic", "psycopg", "pgvector", "numpy", "python-docx", "pypdf", "pillow", "httpx"):
         assert required in packages
+
+
+def test_xlsx_uses_original_filename_not_storage_uuid(tmp_path: Path) -> None:
+    import openpyxl
+    from app.domain.documents import ContentLevel, DocumentStatus, SourceType
+    from app.domain.ingestion import CanonicalMetadata, ParsedDocument, ParsedNode
+    from app.models.document import Document
+    from app.services.ingestion.office_html import parse_xlsx_document
+    from app.services.ingestion.pipeline import _store_parsed_document, stable_node_id
+
+    uuid_path = tmp_path / "f3a1b2c3d4e5.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Costs"
+    ws.append(["Item", "Cost"])
+    ws.append(["Compute", "48"])
+    wb.save(str(uuid_path))
+
+    doc_id = uuid4()
+    parsed = parse_xlsx_document(
+        uuid_path,
+        document_id=doc_id,
+        ingestion_version="v1",
+        original_name="helios_costs.xlsx",
+    )
+    assert parsed.metadata.title == "helios_costs"
+    assert parsed.nodes[0].section_path == ["helios_costs", "Costs"]
+
+    doc = Document(
+        id=doc_id,
+        name="helios_costs.xlsx",
+        stored_name="f3a1b2c3d4e5.xlsx",
+        file_type=DocumentType.XLSX,
+        source_type=SourceType.UPLOADED_FILE,
+        content_level=ContentLevel.FULL_TEXT,
+        mime_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        size=123,
+        checksum="abc",
+        status=DocumentStatus.PROCESSING,
+    )
+    uuid_titled = ParsedDocument(
+        document_id=doc_id,
+        metadata=CanonicalMetadata(title="f3a1b2c3d4e5"),
+        parser_name="test",
+        ingestion_version="v1",
+        nodes=[
+            ParsedNode(
+                node_id=stable_node_id(doc_id, 0, "Cost row"),
+                text="Cost row",
+                chunk_index=0,
+            )
+        ],
+    )
+    _store_parsed_document(doc, uuid_titled, [None])
+    assert doc.title == "helios_costs"
+    assert doc.chunks[0].node_metadata["title"] == "helios_costs"

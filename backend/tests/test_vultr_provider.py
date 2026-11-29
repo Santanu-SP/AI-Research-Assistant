@@ -9,6 +9,7 @@ from app.providers.base import LLMRequest
 from app.providers.compatible import VultrProviderAdapter
 from app.providers.router import build_router_for_settings
 from app.services.auth.api_keys import SUPPORTED_BYOK_PROVIDERS
+from app.services.discovery.providers import search_openalex
 
 
 def test_vultr_provider_adapter_calls_chat_completions() -> None:
@@ -94,3 +95,24 @@ def test_vultr_hybrid_production_settings_valid() -> None:
         "vultr",
         "openrouter",
     ]
+
+
+def test_search_openalex_sends_mailto_and_optional_api_key() -> None:
+    captured_params: dict[str, str] = {}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured_params.update(dict(request.url.params))
+        return httpx.Response(200, json={"results": []})
+
+    client = httpx.Client(transport=httpx.MockTransport(_handler))
+    results = search_openalex(
+        "retrieval augmented generation",
+        limit=3,
+        mailto="contact@example.com",
+        api_key="placeholder-openalex-value",
+        client=client,
+    )
+
+    assert results == []
+    assert captured_params["mailto"] == "contact@example.com"
+    assert captured_params["api_key"] == "placeholder-openalex-value"

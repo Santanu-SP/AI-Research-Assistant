@@ -336,6 +336,7 @@ class Settings(BaseSettings):
         "grok_api_key",
         "vultr_api_key",
         "discovery_mailto",
+        "openalex_api_key",
         "langfuse_public_key",
         "langfuse_secret_key",
         "celery_broker_url",

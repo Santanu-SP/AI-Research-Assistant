@@ -366,8 +366,8 @@ def search_openalex(
     limit: int = 6,
     timeout_seconds: float = 12.0,
     mailto: str | None = None,
-    client: httpx.Client | None = None,
     api_key: str | None = None,
+    client: httpx.Client | None = None,
 ) -> list[DiscoveredSourceCandidate]:
     params: dict[str, Any] = {
         "search": query.strip(),
@@ -1169,8 +1169,8 @@ def search_curated_sources(
     wiki_query = " ".join(subject_list[:4]) if len(subject_list) >= 2 else distilled
 
     timeout = min(float(settings.discovery_timeout_seconds if settings else 8.0), 8.0)
-    mailto = (settings.discovery_mailto or None) if settings else None
-    openalex_key = (settings.openalex_api_key or None) if settings else None
+    mailto = settings.discovery_mailto if settings else None
+    openalex_api_key = settings.openalex_api_key if settings else None
     per_provider = min(max(limit, 3), 8)
 
     tasks: dict[str, Any] = {}
@@ -1180,8 +1180,8 @@ def search_curated_sources(
             limit=per_provider,
             timeout_seconds=timeout,
             mailto=mailto,
+            api_key=openalex_api_key,
             client=client,
-            api_key=openalex_key,
         )
         tasks["crossref"] = lambda: search_crossref(
             distilled, limit=per_provider, timeout_seconds=timeout, mailto=mailto, client=client

@@ -41,15 +41,15 @@ PROVIDER_ALIASES: dict[str, str] = {
 
 SUGGESTED_PROVIDER_MODELS: dict[str, list[str]] = {
     "gemini": [
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
         "gemini-3.8-flash",
-        "gemini-2.5-flash",
         "gemini-2.5-pro",
-        "gemini-3.1-flash-lite",
     ],
     "groq": [
-        "llama-3.3-70b-versatile",
-        "llama-3.1-8b-instant",
-        "qwen/qwen3-32b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-20b",
     ],
     "openai": [
         "gpt-4o-mini",
@@ -84,9 +84,9 @@ SUGGESTED_PROVIDER_MODELS: dict[str, list[str]] = {
     ],
     "vultr": [
         "deepseek-v4.1-flash-1017",
-        "llama-3.3-70b-instruct-fp8",
-        "deepseek-r1-distill-qwen-32b",
-        "qwen2.5-32b-instruct",
+        "glm-5.3-flash",
+        "minimax-m3.1-flash",
+        "mimo-v2.6-flash",
     ],
     "ollama": [
         "qwen3.5:9b",
