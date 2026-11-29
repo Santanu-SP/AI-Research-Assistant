@@ -766,6 +766,18 @@ def preview_invite(
     )
 
 
+def _role_after_accepting(existing_role: str | None, invite_role: CollaboratorRole) -> CollaboratorRole:
+    """The role a person has after opening an invite.
+
+    The invite the owner sent last decides, so a "View only" link really
+    gives view-only access, even to someone who could edit before. An owner
+    row is never changed by an invite.
+    """
+    if existing_role is not None and CollaboratorRole(existing_role) == CollaboratorRole.OWNER:
+        return CollaboratorRole.OWNER
+    return invite_role
+
+
 def accept_invite(
     session: Session,
     *,
@@ -829,11 +841,7 @@ def accept_invite(
                 status_code=410,
                 code="invite_exhausted",
             )
-        effective_role = (
-            higher_role(CollaboratorRole(existing.role), invite_role) or invite_role
-            if existing is not None
-            else invite_role
-        )
+        effective_role = _role_after_accepting(existing.role if existing is not None else None, invite_role)
         member = _upsert_project_member(
             session,
             project_id=project.id,
@@ -908,11 +916,7 @@ def accept_invite(
                 status_code=410,
                 code="invite_exhausted",
             )
-        effective_role = (
-            higher_role(CollaboratorRole(existing.role), invite_role) or invite_role
-            if existing is not None
-            else invite_role
-        )
+        effective_role = _role_after_accepting(existing.role if existing is not None else None, invite_role)
         member = _upsert_research_member(
             session,
             research_id=run.id,

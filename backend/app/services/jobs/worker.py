@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.time import utc_now
-from app.domain.documents import DocumentStatus
+from app.domain.documents import DocumentStatus, DocumentType
 from app.domain.states import ProjectStatus
 from app.models.document import Document
 from app.models.research import Research
@@ -38,7 +38,26 @@ def _run_ingestion(session: Session, document_id: UUID, settings: Settings) -> N
     if document is None or document.status == DocumentStatus.INDEXED:
         return
     storage = storage_for_settings(settings)
-    process_document(session, document, storage.path_for(document.stored_name), settings)
+    is_link_source = (
+        document.file_type in (DocumentType.WEB, DocumentType.YOUTUBE) and bool(document.source_url)
+    )
+    try:
+        # Website and YouTube sources are read from their link, so there is
+        # no stored object to fetch from remote storage first.
+        path = (
+            storage._path_for(document.stored_name)
+            if is_link_source
+            else storage.path_for(document.stored_name)
+        )
+    except AppError as exc:
+        # Without this the file would stay "processing" forever.
+        document_records.mark_interrupted(
+            session,
+            document_id,
+            f"The uploaded file could not be loaded from storage ({exc.message}). Please retry.",
+        )
+        raise
+    process_document(session, document, path, settings)
 
 
 def _run_reembedding(session: Session, document_id: UUID, settings: Settings) -> None:

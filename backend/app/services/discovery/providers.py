@@ -10,6 +10,8 @@ import hashlib
 import logging
 import math
 import re
+import threading
+import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 import xml.etree.ElementTree as ET
@@ -365,6 +367,7 @@ def search_openalex(
     timeout_seconds: float = 12.0,
     mailto: str | None = None,
     client: httpx.Client | None = None,
+    api_key: str | None = None,
 ) -> list[DiscoveredSourceCandidate]:
     params: dict[str, Any] = {
         "search": query.strip(),
@@ -376,10 +379,18 @@ def search_openalex(
     }
     if mailto:
         params["mailto"] = mailto
+    if api_key:
+        params["api_key"] = api_key
     own_client = client is None
     active = client or httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=5.0))
     try:
         resp = active.get("https://api.openalex.org/works", params=params, headers=_build_headers(mailto))
+        if api_key and resp.status_code in {401, 403, 429}:
+            # A bad, unconfirmed or used-up key should not stop the search:
+            # try once more on the shared keyless allowance.
+            logger.warning("OpenAlex rejected the API key (HTTP %s); retrying without it", resp.status_code)
+            params.pop("api_key", None)
+            resp = active.get("https://api.openalex.org/works", params=params, headers=_build_headers(mailto))
         resp.raise_for_status()
         payload = resp.json()
     finally:
@@ -1035,6 +1046,91 @@ def _score_candidate(
     return _evaluate_candidate(candidate, core_terms, subject_terms, subject_phrase)[0]
 
 
+# Providers that answered "too many requests" (or are down) are skipped for a
+# short while, so every question does not wait for the same slow failure.
+_PROVIDER_COOLDOWN_DEFAULT_SECONDS = 120.0
+_PROVIDER_COOLDOWN_MAX_SECONDS = 600.0
+_THROTTLE_STATUS_CODES = frozenset({429, 503})
+_provider_cooldowns: dict[str, float] = {}
+_provider_cooldown_lock = threading.Lock()
+
+
+def _provider_cooling_down(name: str) -> bool:
+    with _provider_cooldown_lock:
+        until = _provider_cooldowns.get(name)
+        if until is None:
+            return False
+        if until <= time.monotonic():
+            _provider_cooldowns.pop(name, None)
+            return False
+        return True
+
+
+def _start_provider_cooldown(name: str, retry_after: str | None) -> None:
+    seconds = _PROVIDER_COOLDOWN_DEFAULT_SECONDS
+    if retry_after:
+        try:
+            seconds = float(retry_after)
+        except ValueError:
+            pass
+    seconds = min(max(seconds, 10.0), _PROVIDER_COOLDOWN_MAX_SECONDS)
+    with _provider_cooldown_lock:
+        _provider_cooldowns[name] = time.monotonic() + seconds
+
+
+def reset_provider_cooldowns() -> None:
+    """Forget all provider cooldowns (used by tests)."""
+    with _provider_cooldown_lock:
+        _provider_cooldowns.clear()
+
+
+def _note_provider_failure(name: str, exc: Exception, errors: list[str]) -> None:
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in _THROTTLE_STATUS_CODES:
+        _start_provider_cooldown(name, exc.response.headers.get("retry-after"))
+        logger.warning("Discovery provider %s is throttled (HTTP %s); pausing it", name, exc.response.status_code)
+        errors.append(f"{name} is busy right now, so other sources were used")
+        return
+    logger.warning("Discovery provider %s failed: %s", name, exc)
+    errors.append(f"{name} is temporarily unavailable")
+
+
+# Results kept for each provider before the rest are filled by score, so
+# encyclopedia and news hits are not always pushed out by scholarly papers.
+_RESERVED_SLOT_MIN_SCORE = 5.0
+_RESERVED_SLOT_ORDER: tuple[str, ...] = ("openalex", "crossref", "arxiv", "wikipedia", "news")
+
+
+def _diverse_top(scored: list[tuple[float, DiscoveredSourceCandidate]], limit: int) -> list[DiscoveredSourceCandidate]:
+    """Pick the best item from each provider first, then fill by score."""
+    if limit <= 0:
+        return []
+    picked: list[DiscoveredSourceCandidate] = []
+    picked_ids: set[str] = set()
+    for provider in _RESERVED_SLOT_ORDER:
+        if len(picked) >= limit:
+            break
+        best = next(
+            (
+                item
+                for score, item in scored
+                if item.provider == provider and score >= _RESERVED_SLOT_MIN_SCORE
+            ),
+            None,
+        )
+        if best is not None and best.candidate_id not in picked_ids:
+            picked.append(best)
+            picked_ids.add(best.candidate_id)
+    for _, item in scored:
+        if len(picked) >= limit:
+            break
+        if item.candidate_id not in picked_ids:
+            picked.append(item)
+            picked_ids.add(item.candidate_id)
+    order = {item.candidate_id: index for index, (_, item) in enumerate(scored)}
+    picked.sort(key=lambda item: order[item.candidate_id])
+    return picked
+
+
 @dataclass(frozen=True)
 class ProviderSearchOutcome:
     items: list[DiscoveredSourceCandidate]
@@ -1073,13 +1169,19 @@ def search_curated_sources(
     wiki_query = " ".join(subject_list[:4]) if len(subject_list) >= 2 else distilled
 
     timeout = min(float(settings.discovery_timeout_seconds if settings else 8.0), 8.0)
-    mailto = settings.discovery_mailto if settings else None
+    mailto = (settings.discovery_mailto or None) if settings else None
+    openalex_key = (settings.openalex_api_key or None) if settings else None
     per_provider = min(max(limit, 3), 8)
 
     tasks: dict[str, Any] = {}
     if scope in {"all", "scholarly"}:
         tasks["openalex"] = lambda: search_openalex(
-            distilled, limit=per_provider, timeout_seconds=timeout, mailto=mailto, client=client
+            distilled,
+            limit=per_provider,
+            timeout_seconds=timeout,
+            mailto=mailto,
+            client=client,
+            api_key=openalex_key,
         )
         tasks["crossref"] = lambda: search_crossref(
             distilled, limit=per_provider, timeout_seconds=timeout, mailto=mailto, client=client
@@ -1098,22 +1200,24 @@ def search_curated_sources(
     raw_items: list[DiscoveredSourceCandidate] = []
     errors: list[str] = []
 
+    for name in [name for name in tasks if _provider_cooling_down(name)]:
+        tasks.pop(name)
+        errors.append(f"{name} is busy right now, so other sources were used")
+
     if len(tasks) == 1:
         name, fn = next(iter(tasks.items()))
         try:
             raw_items.extend(fn())
         except Exception as exc:
-            logger.warning("Discovery provider %s failed: %s", name, exc)
-            errors.append(f"{name} is temporarily unavailable")
-    else:
+            _note_provider_failure(name, exc, errors)
+    elif tasks:
         with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
             futures = {name: pool.submit(fn) for name, fn in tasks.items()}
             for name, future in futures.items():
                 try:
                     raw_items.extend(future.result())
                 except Exception as exc:
-                    logger.warning("Discovery provider %s failed: %s", name, exc)
-                    errors.append(f"{name} is temporarily unavailable")
+                    _note_provider_failure(name, exc, errors)
 
     by_doi: dict[str, DiscoveredSourceCandidate] = {}
     by_title: dict[str, DiscoveredSourceCandidate] = {}
@@ -1163,6 +1267,6 @@ def search_curated_sources(
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     return ProviderSearchOutcome(
-        items=[item for _, item in scored[:limit]],
+        items=_diverse_top(scored, limit) if scope == "all" else [item for _, item in scored[:limit]],
         provider_errors=errors,
     )

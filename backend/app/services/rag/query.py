@@ -468,7 +468,7 @@ def _select_diverse_discovery_candidates(
     *,
     scope: str,
 ) -> list:
-    """Interleave news, encyclopedia, and scholarly hits when ``scope == 'all'``."""
+    """Interleave scholarly, encyclopedia, and news hits when ``scope == 'all'``."""
     if scope != "all" or len(items) <= 1:
         return list(items)
 
@@ -484,7 +484,7 @@ def _select_diverse_discovery_candidates(
     seen_ids: set[str] = set()
     max_len = max(len(news_items), len(wiki_items), len(scholarly_items))
     for index in range(max_len):
-        for bucket in (news_items, wiki_items, scholarly_items):
+        for bucket in (scholarly_items, wiki_items, news_items):
             if index < len(bucket):
                 cand = bucket[index]
                 if cand.candidate_id not in seen_ids:

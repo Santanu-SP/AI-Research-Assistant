@@ -51,6 +51,18 @@ Edit `.env` and fill in your real values:
 - `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` (Workers AI `@cf/baai/bge-m3` + `@cf/baai/bge-reranker-base`)
 - `GEMINI_API_KEY`, `GROQ_API_KEY`, `VULTR_API_KEY` (with `VULTR_MODEL_NAME=deepseek-v4.1-flash-1017`), and `OPENROUTER_API_KEY`
 
+### Finding sources online (optional but recommended)
+
+| Variable | Suggested value | What it does |
+|---|---|---|
+| `DISCOVERY_MAILTO` | a real contact email | Sent to OpenAlex and Crossref so requests go to their faster, more reliable "polite" pool. |
+| `OPENALEX_API_KEY` | free key from openalex.org | Without a key, every app on the same server IP shares a small daily OpenAlex allowance. If the key is rejected, the search quietly tries again without it. |
+| `PROJECT_DISCOVERY_SOURCE_LIMIT` | `3` | How many online sources a project question reads before answering. Higher values make "Finding sources" slower. |
+| `DISCOVERY_PDF_PARSER` | `fast` | `fast` reads papers found online with the light PDF reader (seconds, no OCR). `full` uses the same parser as uploads (much slower on a small server). |
+| `DISCOVERY_PDF_MAX_PAGES` | `30` | With the fast reader, only the first pages of very long papers are read. |
+
+If one search service is rate-limited (HTTP 429/503), it is paused for a short while and the other services are used, so a search still returns results.
+
 ## 5. Build & Start Backend + Caddy TLS
 
 ```bash
@@ -64,6 +76,19 @@ docker compose --env-file .env -f deploy/vultr/docker-compose.yml logs -f backen
 ```
 
 The `backend` container automatically runs `alembic upgrade head`, starts Uvicorn with `--proxy-headers`, and persists Docling/HuggingFace tokenizer caches in the `hf_cache` volume so restarts stay fast.
+
+### Optional: run background jobs in a separate worker
+
+By default the backend runs uploads and research in background threads inside the web process. On a small VPS a long Docling parse can then slow down normal requests. You can move that work to its own container:
+
+1. In `.env`, set `WORKER_ENABLED=false` so the web process stops picking up jobs itself.
+2. Start the stack with the `worker` profile:
+   ```bash
+   docker compose --env-file .env -f deploy/vultr/docker-compose.yml --profile worker up -d --build
+   ```
+3. Check it is running: `docker compose -f deploy/vultr/docker-compose.yml logs -f worker`.
+
+Both containers share the same database queue, so jobs are never run twice. To go back, stop the worker and set `WORKER_ENABLED=true` again. Note: live websocket updates are only sent from the web process; the progress and document pages also refresh on their own, so status still updates when the worker is used.
 
 ## 6. Point Cloudflare Pages to Your Vultr Backend
 

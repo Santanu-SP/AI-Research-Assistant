@@ -12,6 +12,7 @@ from app.db.base import Base
 from app.db.session import create_db_engine, create_session_factory
 from app.main import create_app
 import app.models  # noqa: F401 - registers models with Base metadata
+from app.services.discovery.providers import reset_provider_cooldowns
 
 # Browsers send Origin on every state-changing request; the API now rejects
 # unsafe requests without it, so the test clients behave like the frontend.
@@ -96,3 +97,11 @@ def client(test_app: FastAPI) -> Generator[TestClient, None, None]:
 def anonymous_client(test_app: FastAPI) -> Generator[TestClient, None, None]:
     with TestClient(test_app, headers=FRONTEND_HEADERS) as test_client:
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def _fresh_provider_cooldowns() -> Generator[None, None, None]:
+    """Each test starts with no search provider marked as busy."""
+    reset_provider_cooldowns()
+    yield
+    reset_provider_cooldowns()

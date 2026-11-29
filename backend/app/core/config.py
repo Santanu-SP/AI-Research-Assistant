@@ -239,11 +239,21 @@ class Settings(BaseSettings):
     discovery_max_results: int = Field(default=8, ge=1, le=20)
     discovery_auto_import_limit: int = Field(default=3, ge=1, le=8)
     discovery_timeout_seconds: float = Field(default=12.0, gt=1.0, le=60.0)
+    # Contact email sent to OpenAlex and Crossref so they treat the app as a
+    # known ("polite") client with steadier rate limits.
     discovery_mailto: str | None = None
+    # Optional free OpenAlex key (https://openalex.org/settings/api). Without
+    # it, every app on the same server IP shares one small daily allowance.
+    openalex_api_key: str | None = None
     # Most new sources one project question may add when "Also find sources
-    # online" is on. Each one is downloaded and read, so keep it small on
-    # low-memory servers (Render's free plan has 512 MB).
-    project_discovery_source_limit: int = Field(default=6, ge=1, le=10)
+    # online" is on. Each one is downloaded and read, so keep it small.
+    project_discovery_source_limit: int = Field(default=3, ge=1, le=10)
+    # How papers found online are read. "fast" uses the light pypdf reader
+    # (seconds per paper); "full" uses the same parser as uploads (Docling),
+    # which is much slower on a CPU-only server.
+    discovery_pdf_parser: Literal["fast", "full"] = "fast"
+    # Pages read from each paper found online when the fast reader is used.
+    discovery_pdf_max_pages: int = Field(default=30, ge=1, le=500)
 
     # Observability (Langfuse & internal telemetry).
     telemetry_enabled: bool = True

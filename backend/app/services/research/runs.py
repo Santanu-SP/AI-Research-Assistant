@@ -360,7 +360,12 @@ def get_research_progress(
     research_id: UUID,
     user_id: UUID | None = None,
 ) -> ResearchProgressResponse:
-    research = get_research(session, research_id, user_id)
+    research, my_role = require_research_access(
+        session,
+        research_id,
+        user_id,
+        min_role=CollaboratorRole.VIEWER,
+    )
     current_step_index = _stage_index(research.progress_stage)
     documents_ready, documents_preparing = _document_readiness(session, research)
     failure_reason = (
@@ -392,6 +397,7 @@ def get_research_progress(
         documents_ready=documents_ready,
         documents_preparing=documents_preparing,
         auto_discover=bool(research.discovery_scope),
+        my_role=my_role,
     )
 
 

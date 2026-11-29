@@ -37,6 +37,7 @@ from app.services.ingestion.pipeline import (
     _embed_nodes,
     _store_parsed_document,
     ingestion_adapter_for,
+    link_source_text,
     stable_node_id,
 )
 from app.services.ingestion.web import WebsiteIngestionAdapter, chunk_web_sections, validate_public_url
@@ -439,6 +440,40 @@ def _prefetch_candidate_media(
     return prefetched
 
 
+def _parse_discovered_pdf(path: Path, *, document_id: UUID, settings: Settings) -> ParsedDocument:
+    """Read a paper found online.
+
+    By default this uses the light pypdf reader with no OCR: it takes seconds
+    instead of minutes, so a project question is not stuck at "Finding
+    sources" while each paper goes through the full upload parser. Set
+    ``DISCOVERY_PDF_PARSER=full`` to use the upload parser instead.
+    """
+    if settings.discovery_pdf_parser == "full":
+        return ingestion_adapter_for(settings).parse(
+            path,
+            document_id=document_id,
+            ingestion_version=settings.ingestion_version,
+        )
+    from pypdf import PdfReader
+
+    from app.services.ingestion.legacy import LegacyPdfIngestionAdapter
+    from app.services.ingestion.pdf import slice_pdf_pages
+
+    max_pages = settings.discovery_pdf_max_pages
+    try:
+        page_total = len(PdfReader(path, strict=False).pages)
+        if page_total > max_pages:
+            path.write_bytes(slice_pdf_pages(path, list(range(1, max_pages + 1))))
+    except Exception as exc:
+        logger.info("Could not trim discovered PDF %s (%s); reading it whole", path.name, exc)
+    fast_settings = settings.model_copy(update={"vision_enabled": False})
+    return LegacyPdfIngestionAdapter(fast_settings).parse(
+        path,
+        document_id=document_id,
+        ingestion_version=settings.ingestion_version,
+    )
+
+
 def _ingest_single_candidate(
     session: Session,
     candidate: DiscoveredSourceCandidate,
@@ -492,11 +527,7 @@ def _ingest_single_candidate(
             storage.root.mkdir(parents=True, exist_ok=True)
             tmp_pdf.write_bytes(pdf_bytes)
             try:
-                parsed = ingestion_adapter_for(settings).parse(
-                    tmp_pdf,
-                    document_id=doc_id,
-                    ingestion_version=settings.ingestion_version,
-                )
+                parsed = _parse_discovered_pdf(tmp_pdf, document_id=doc_id, settings=settings)
             finally:
                 tmp_pdf.unlink(missing_ok=True)
             if parsed and parsed.nodes:
@@ -572,6 +603,13 @@ def _ingest_single_candidate(
             if candidate.provider in {"wikipedia", "news", "web"}
             else ContentLevel.ABSTRACT
         )
+
+    if file_type != DocumentType.PDF:
+        # Keep the text that was read (abstract, article or page), not just
+        # the link, so the file size is real and the text can be checked.
+        text_payload = link_source_text(parsed, validated_url)
+        if text_payload:
+            raw_bytes = text_payload
 
     stored_name, backend_name, checksum, size = _save_stored_bytes(
         storage,

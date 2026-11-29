@@ -329,6 +329,13 @@ def test_import_enforces_ssrf_oa_pdf_full_text_and_abstract_fallback(
     chunks = list(db_session.scalars(select(DocumentChunk).where(DocumentChunk.document_id == abstract_doc.id)))
     assert len(chunks) >= 1
     assert "Randomized clinical findings" in chunks[0].text
+    # The stored file holds the text that was read, not just the link.
+    abstract_row = db_session.get(Document, abstract_doc.id)
+    assert abstract_row is not None
+    stored_text = storage.path_for(abstract_row.stored_name).read_text(encoding="utf-8")
+    assert "Randomized clinical findings" in stored_text
+    assert abstract_row.size == len(stored_text.encode("utf-8"))
+    assert abstract_row.size > len("https://publisher.example.org/study")
 
 
 def test_discovery_api_library_annotation_reuse_and_project_isolation(

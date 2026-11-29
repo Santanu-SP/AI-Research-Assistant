@@ -105,7 +105,18 @@ class _MultimodalAdapterWrapper:
 
             yt = YouTubeIngestionAdapter(chunk_size_chars=min(self.settings.document_chunk_size, 1500))
             url = self.document.source_url or path.read_text(encoding="utf-8").strip()
-            return yt.parse_url(url, document_id=document_id, ingestion_version=ingestion_version)
+            try:
+                return yt.parse_url(url, document_id=document_id, ingestion_version=ingestion_version)
+            except (DocumentIngestionError, AppError):
+                raise
+            except Exception as exc:
+                logger.warning("YouTube transcript import failed for %s: %s", self.document.id, exc)
+                raise DocumentIngestionError(
+                    "The transcript for this YouTube video could not be read right now. "
+                    "Check that the link opens a public video with captions, then retry in a few minutes.",
+                    code="youtube_transcript_unavailable",
+                    status_code=422,
+                ) from exc
 
         if ft == DocumentType.WEB:
             from app.services.ingestion.web import WebsiteIngestionAdapter
@@ -117,7 +128,18 @@ class _MultimodalAdapterWrapper:
                 overlap=self.settings.document_chunk_overlap,
             )
             url = self.document.source_url or path.read_text(encoding="utf-8").strip()
-            return web.parse_url(url, document_id=document_id, ingestion_version=ingestion_version)
+            try:
+                return web.parse_url(url, document_id=document_id, ingestion_version=ingestion_version)
+            except (DocumentIngestionError, AppError):
+                raise
+            except Exception as exc:
+                logger.warning("Web page import failed for %s: %s", self.document.id, exc)
+                raise DocumentIngestionError(
+                    "This web page could not be read. The site may block automated readers or be "
+                    "offline; try again later or upload the page as a PDF.",
+                    code="web_page_unavailable",
+                    status_code=422,
+                ) from exc
 
         if ft == DocumentType.AUDIO:
             from app.services.ingestion.audio import audio_transcriber_for
@@ -550,6 +572,41 @@ async def ingest_document(
     )
 
 
+def link_source_text(parsed: ParsedDocument, url: str | None) -> bytes:
+    """Readable text kept as the stored file for website and YouTube sources.
+
+    Link sources have no file of their own, so the text that was actually
+    read is stored instead of just the link. That keeps the shown size honest
+    and lets the text be checked later.
+    """
+    parts: list[str] = []
+    title = (parsed.metadata.title or "").strip()
+    if title:
+        parts.append(title)
+    if url:
+        parts.append(url.strip())
+    body = "\n\n".join(node.text.strip() for node in parsed.nodes if node.text and node.text.strip())
+    if body:
+        parts.append(body)
+    return "\n\n".join(parts).encode("utf-8")
+
+
+def _keep_link_source_text(document: Document, parsed: ParsedDocument, path: Path) -> None:
+    if document.file_type not in (DocumentType.WEB, DocumentType.YOUTUBE):
+        return
+    payload = link_source_text(parsed, document.source_url)
+    if not payload:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+    except OSError:
+        logger.warning("Could not keep the extracted text for link source %s", document.id, exc_info=True)
+        return
+    document.size = len(payload)
+    document.mime_type = "text/plain"
+
+
 def process_document(
     session: Session,
     document: Document,
@@ -599,6 +656,7 @@ def process_document(
             embedding_model=emb_model,
             embedding_version=emb_version,
         )
+        _keep_link_source_text(document, parsed, path)
         _commit(session, "The processed document could not be saved")
         session.refresh(document)
         _broadcast_document_progress(document)
