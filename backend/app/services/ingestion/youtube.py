@@ -266,8 +266,9 @@ class _FetchProblems:
         if self.blocked or self.rate_limited:
             return DocumentIngestionError(
                 "YouTube is temporarily blocking transcript requests from our server (this "
-                "sometimes happens to apps hosted in the cloud). The video itself is fine. Please "
-                "try again in a few minutes.",
+                "often happens to apps hosted in the cloud). The video itself is fine. Try again "
+                "in a few minutes, or upload the video or audio file instead so the app can "
+                "transcribe it, or upload the transcript as a text file.",
                 code="youtube_rate_limited",
                 status_code=422,
             )
@@ -409,11 +410,17 @@ class YouTubeIngestionAdapter:
         transcript_fetcher: Any | None = None,
         sleep: Callable[[float], None] = time.sleep,
         use_yt_dlp: bool | None = None,
+        proxy_url: str | None = None,
     ) -> None:
         self.chunk_size_chars = chunk_size_chars
+        # Optional proxy for YouTube only. Cloud server IPs are often blocked
+        # by YouTube; a residential proxy URL avoids that.
+        self._proxy_url = (proxy_url or "").strip() or None
         # yt-dlp makes its own network calls, so it is skipped when a test
         # passes in its own HTTP client unless asked for explicitly.
         self._use_yt_dlp = (client is None) if use_yt_dlp is None else use_yt_dlp
+        # The transcript library also makes its own calls; same rule.
+        self._use_transcript_library = client is None
         self._client = client or httpx.Client(timeout=httpx.Timeout(20.0, connect=5.0))
         self._transcript_fetcher = transcript_fetcher
         self._sleep = sleep
@@ -489,6 +496,8 @@ class YouTubeIngestionAdapter:
             "socket_timeout": 15,
             "logger": _QuietYtDlpLogger(),
         }
+        if self._proxy_url:
+            options["proxy"] = self._proxy_url
         with yt_dlp.YoutubeDL(options) as ydl:
             try:
                 info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
@@ -525,12 +534,23 @@ class YouTubeIngestionAdapter:
     def _from_transcript_library(
         self, video_id: str, problems: _FetchProblems
     ) -> tuple[list[TranscriptSegment], str | None, dict[str, Any]] | None:
+        if not self._use_transcript_library:
+            return None
         try:
             from youtube_transcript_api import YouTubeTranscriptApi  # type: ignore[import-not-found]
         except ImportError:
             return None
 
         api = YouTubeTranscriptApi()
+        if self._proxy_url:
+            try:
+                from youtube_transcript_api.proxies import GenericProxyConfig  # type: ignore[import-not-found]
+
+                api = YouTubeTranscriptApi(
+                    proxy_config=GenericProxyConfig(http_url=self._proxy_url, https_url=self._proxy_url)
+                )
+            except Exception:  # older library without proxy support
+                api = YouTubeTranscriptApi()
         try:
             listing = list(api.list(video_id))
         except Exception as exc:

@@ -27,4 +27,5 @@ python-pptx>=1.0
 requests>=2.32
 sqlalchemy>=2.0
 uvicorn[standard]>=0.32
+youtube-transcript-api>=1.2,<2
 yt-dlp>=2025.10.22

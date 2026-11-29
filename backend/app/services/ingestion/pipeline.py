@@ -4,17 +4,18 @@ from collections.abc import Callable
 from hashlib import sha256
 import logging
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import NoReturn, Protocol
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi.concurrency import run_in_threadpool
+import httpx
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.domain.documents import DocumentStatus, DocumentType
+from app.domain.documents import DocumentStatus, DocumentType, SourceType
 from app.domain.ingestion import ParsedDocument
 from app.models.document import Document, DocumentChunk
 from app.services.rag.embeddings import (
@@ -103,7 +104,10 @@ class _MultimodalAdapterWrapper:
         if ft == DocumentType.YOUTUBE:
             from app.services.ingestion.youtube import YouTubeIngestionAdapter
 
-            yt = YouTubeIngestionAdapter(chunk_size_chars=min(self.settings.document_chunk_size, 1500))
+            yt = YouTubeIngestionAdapter(
+                chunk_size_chars=min(self.settings.document_chunk_size, 1500),
+                proxy_url=self.settings.youtube_proxy_url,
+            )
             url = self.document.source_url or path.read_text(encoding="utf-8").strip()
             try:
                 return yt.parse_url(url, document_id=document_id, ingestion_version=ingestion_version)
@@ -411,6 +415,28 @@ def _embed_nodes(
     return generated, model_name, model_version
 
 
+# Uploaded files whose embedded "title" is usually a slide heading, a sheet
+# name or nothing useful. PDFs and Word files keep their real document title.
+_ORIGINAL_NAME_TYPES = frozenset(
+    {
+        DocumentType.PPTX,
+        DocumentType.XLSX,
+        DocumentType.TXT,
+        DocumentType.AUDIO,
+        DocumentType.VIDEO,
+        DocumentType.IMAGE,
+    }
+)
+
+
+def _shows_original_filename(document: Document) -> bool:
+    return (
+        bool(document.name)
+        and document.source_type == SourceType.UPLOADED_FILE
+        and document.file_type in _ORIGINAL_NAME_TYPES
+    )
+
+
 def _store_parsed_document(
     document: Document,
     parsed: ParsedDocument,
@@ -424,6 +450,11 @@ def _store_parsed_document(
     stored_stem = Path(document.stored_name).stem if document.stored_name else None
     if resolved_title and stored_stem and resolved_title.strip() == stored_stem:
         resolved_title = Path(document.name).stem if document.name else None
+    if _shows_original_filename(document):
+        # Slides, spreadsheets and other uploads are listed under the name
+        # the user gave the file (with its extension), not the first slide
+        # title or a sheet name.
+        resolved_title = document.name
     document.title = resolved_title
     document.authors = canonical.authors
     document.abstract = canonical.abstract
@@ -614,6 +645,41 @@ def _keep_link_source_text(document: Document, parsed: ParsedDocument, path: Pat
     document.mime_type = "text/plain"
 
 
+# One automatic retry for temporary failures (timeouts, network errors,
+# out-of-memory on a cold start) before a document is marked failed.
+INGESTION_ATTEMPTS = 2
+INGESTION_RETRY_DELAY_SECONDS = 2.0
+
+
+def is_transient_ingestion_error(exc: BaseException) -> bool:
+    """Whether trying the same file again could succeed."""
+    if isinstance(exc, DocumentIngestionError):
+        # The file itself is unreadable, empty or unsupported.
+        return False
+    if isinstance(exc, AppError):
+        return exc.status_code >= 500 or exc.status_code in {408, 429}
+    return isinstance(
+        exc,
+        (httpx.HTTPError, TimeoutError, ConnectionError, MemoryError, OSError, RuntimeError),
+    )
+
+
+def _legacy_pdf_fallback(
+    document: Document,
+    settings: Settings,
+    adapter: DocumentIngestionAdapter,
+    exc: BaseException,
+) -> DocumentIngestionAdapter | None:
+    """Light pypdf reader for a PDF the main (Docling) parser could not read."""
+    from app.services.ingestion.legacy import LegacyPdfIngestionAdapter
+
+    if document.file_type != DocumentType.PDF or isinstance(adapter, LegacyPdfIngestionAdapter):
+        return None
+    if isinstance(exc, DocumentIngestionError) and exc.code in {"empty_document", "unsupported_file"}:
+        return None
+    return LegacyPdfIngestionAdapter(settings)
+
+
 def process_document(
     session: Session,
     document: Document,
@@ -635,24 +701,55 @@ def process_document(
     _commit(session, "The document processing status could not be saved")
 
     try:
-        _set_stage(session, document, _reading_stage(document, path, settings))
-        parse_started = clock()
-        parsed = _parse_uploaded_document(
-            active_adapter,
-            path,
-            document,
-            settings,
-        )
-        parse_ms = _elapsed_ms(clock, parse_started)
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                _set_stage(session, document, _reading_stage(document, path, settings))
+                parse_started = clock()
+                parsed = _parse_uploaded_document(
+                    active_adapter,
+                    path,
+                    document,
+                    settings,
+                )
+                parse_ms = _elapsed_ms(clock, parse_started)
 
-        if parsed.page_count:
-            document.page_count = parsed.page_count
-        _set_stage(session, document, "embedding", 0)
-        embedding_started = clock()
-        vectors, emb_model, emb_version = _embed_nodes(
-            session, document, parsed, settings, embeddings
-        )
-        embedding_ms = _elapsed_ms(clock, embedding_started)
+                if parsed.page_count:
+                    document.page_count = parsed.page_count
+                _set_stage(session, document, "embedding", 0)
+                embedding_started = clock()
+                vectors, emb_model, emb_version = _embed_nodes(
+                    session, document, parsed, settings, embeddings
+                )
+                embedding_ms = _elapsed_ms(clock, embedding_started)
+                break
+            except Exception as exc:
+                if attempt >= INGESTION_ATTEMPTS or not is_transient_ingestion_error(exc):
+                    fallback = (
+                        None
+                        if adapter is not None
+                        else _legacy_pdf_fallback(document, settings, active_adapter, exc)
+                    )
+                    if fallback is None:
+                        raise
+                    logger.warning(
+                        "Main PDF parser failed for %s; using the light PDF reader instead",
+                        document.id,
+                    )
+                    active_adapter = fallback
+                    continue
+                # Cold starts (model download, first Docling load, a slow
+                # embedding call) often fail once and work straight after.
+                logger.warning(
+                    "Ingestion attempt %s for %s failed (%s); retrying",
+                    attempt,
+                    document.id,
+                    type(exc).__name__,
+                )
+                session.rollback()
+                document = session.get(Document, document.id) or document
+                sleep(INGESTION_RETRY_DELAY_SECONDS)
 
         _set_stage(session, document, "saving")
         persistence_started = clock()

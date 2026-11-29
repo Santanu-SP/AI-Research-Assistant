@@ -488,5 +488,6 @@ def test_xlsx_uses_original_filename_not_storage_uuid(tmp_path: Path) -> None:
         ],
     )
     _store_parsed_document(doc, uuid_titled, [None])
-    assert doc.title == "helios_costs"
-    assert doc.chunks[0].node_metadata["title"] == "helios_costs"
+    # Uploaded spreadsheets are listed under their original file name.
+    assert doc.title == "helios_costs.xlsx"
+    assert doc.chunks[0].node_metadata["title"] == "helios_costs.xlsx"
