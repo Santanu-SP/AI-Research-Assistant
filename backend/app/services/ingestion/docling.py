@@ -305,6 +305,19 @@ class DoclingIngestionAdapter:
         except DocumentIngestionError:
             raise
         except Exception as exc:
+            if path.suffix.lower() == ".docx":
+                logger.warning(
+                    "Docling failed for DOCX %s; falling back to python-docx (%s)",
+                    document_id,
+                    exc,
+                )
+                from app.services.ingestion.office_html import parse_docx_document
+
+                return parse_docx_document(
+                    path,
+                    document_id=document_id,
+                    ingestion_version=ingestion_version,
+                )
             raise DocumentIngestionError(
                 "Docling could not parse the uploaded document"
             ) from exc

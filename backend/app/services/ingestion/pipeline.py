@@ -161,6 +161,7 @@ class _MultimodalAdapterWrapper:
                 document_id=document_id,
                 ingestion_version=ingestion_version,
                 chunk_size=self.settings.document_chunk_size,
+                original_name=self.document.name,
             )
 
         if ft == DocumentType.XLSX:
@@ -170,6 +171,7 @@ class _MultimodalAdapterWrapper:
                 path,
                 document_id=document_id,
                 ingestion_version=ingestion_version,
+                original_name=self.document.name,
             )
 
         if ft == DocumentType.HTML:
@@ -181,6 +183,7 @@ class _MultimodalAdapterWrapper:
                 ingestion_version=ingestion_version,
                 chunk_size=self.settings.document_chunk_size,
                 overlap=self.settings.document_chunk_overlap,
+                original_name=self.document.name,
             )
 
         return ingestion_adapter_for(self.settings).parse(
@@ -395,7 +398,11 @@ def _store_parsed_document(
     embedding_version: str | None = None,
 ) -> None:
     canonical = parsed.metadata
-    document.title = canonical.title
+    resolved_title = canonical.title
+    stored_stem = Path(document.stored_name).stem if document.stored_name else None
+    if resolved_title and stored_stem and resolved_title.strip() == stored_stem:
+        resolved_title = Path(document.name).stem if document.name else None
+    document.title = resolved_title
     document.authors = canonical.authors
     document.abstract = canonical.abstract
     document.doi = canonical.doi
@@ -434,7 +441,7 @@ def _store_parsed_document(
                     "project_id": _project_label(document),
                     "source_type": document.source_type.value,
                     "content_level": document.content_level.value,
-                    "title": canonical.title or document.name,
+                    "title": resolved_title or document.name,
                     "parser_name": parsed.parser_name,
                     "ingestion_version": parsed.ingestion_version,
                     "embedding_model": embedding_model,

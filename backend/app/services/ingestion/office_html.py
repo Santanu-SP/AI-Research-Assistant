@@ -21,6 +21,14 @@ from app.services.ingestion.text import _split_with_overlap, normalize_text
 from app.services.ingestion.web import chunk_web_sections, extract_clean_html_sections
 
 
+def _fallback_title(path: Path, original_name: str | None) -> str:
+    if original_name:
+        stem = Path(original_name).stem.strip()
+        if stem:
+            return stem
+    return path.stem
+
+
 def _rows_to_markdown_table(raw_rows: list[list[str]]) -> str | None:
     """Serialize rectangular cell rows into a compact Markdown table."""
     formatted_rows: list[list[str]] = []
@@ -54,6 +62,7 @@ def parse_pptx_document(
     document_id: UUID,
     ingestion_version: str,
     chunk_size: int = 2000,
+    original_name: str | None = None,
 ) -> ParsedDocument:
     """Extract slide-aware text, speaker notes, and Markdown tables from a PPTX presentation."""
     try:
@@ -158,7 +167,7 @@ def parse_pptx_document(
             status_code=422,
         )
 
-    title = presentation_title or path.stem
+    title = presentation_title or _fallback_title(path, original_name)
     return ParsedDocument(
         document_id=document_id,
         metadata=CanonicalMetadata(
@@ -180,6 +189,7 @@ def parse_xlsx_document(
     document_id: UUID,
     ingestion_version: str,
     rows_per_chunk: int = 25,
+    original_name: str | None = None,
 ) -> ParsedDocument:
     """Extract sheet-aware Markdown tables from an XLSX workbook while repeating column headers."""
     try:
@@ -193,7 +203,7 @@ def parse_xlsx_document(
 
     nodes: list[ParsedNode] = []
     sheet_names = list(wb.sheetnames)
-    workbook_title = path.stem
+    workbook_title = _fallback_title(path, original_name)
 
     try:
         for sheet_idx, sheet_name in enumerate(sheet_names, start=1):
@@ -271,6 +281,7 @@ def parse_html_document(
     ingestion_version: str,
     chunk_size: int = 1500,
     overlap: int = 150,
+    original_name: str | None = None,
 ) -> ParsedDocument:
     """Extract structured sections and tables from an uploaded HTML file."""
     try:
@@ -283,7 +294,7 @@ def parse_html_document(
         ) from exc
 
     title, sections = extract_clean_html_sections(raw_html)
-    resolved_title = title or path.stem
+    resolved_title = title or _fallback_title(path, original_name)
     nodes = chunk_web_sections(
         document_id,
         sections,
@@ -329,6 +340,7 @@ def parse_docx_document(
     ingestion_version: str,
     chunk_size: int = 2000,
     overlap: int = 200,
+    original_name: str | None = None,
 ) -> ParsedDocument:
     """Extract heading-aware sections and Markdown tables from a DOCX file without Docling/Torch."""
     try:
@@ -433,7 +445,7 @@ def parse_docx_document(
             status_code=422,
         )
 
-    resolved_title = doc_title or path.stem
+    resolved_title = doc_title or _fallback_title(path, original_name)
     provenance = {"title": MetadataProvenance.EXTRACTED}
     if author_prop:
         provenance["authors"] = MetadataProvenance.EXTRACTED
