@@ -12,6 +12,7 @@ import { LibraryPickerDialog } from './LibraryPickerDialog';
 import { SourceDiscoveryDialog } from './SourceDiscoveryDialog';
 import { useToast } from '../../app/ToastContext';
 import { openDocumentOrLink } from '../../lib/documentLinks';
+import { PreparingBadge } from './IngestionStatus';
 
 interface ResearchDocumentsPanelProps {
   /** Every document the user has; used to show status and for the picker. */
@@ -134,9 +135,11 @@ export const ResearchDocumentsPanel: React.FC<ResearchDocumentsPanelProps> = ({
       ? autoDiscover
         ? 'Will discover trusted online sources'
         : 'None added yet'
-      : [ready > 0 && `${ready} ready`, preparing > 0 && `${preparing} preparing`]
-        .filter(Boolean)
-        .join(' · ') || `${attached.length} added`;
+      : ready > 0
+        ? `${ready} ready`
+        : preparing > 0
+          ? ''
+          : `${attached.length} added`;
 
   const actionButton =
     'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2.5 text-[13px] font-medium text-ink shadow-xs transition-colors hover:bg-subtle';
@@ -150,12 +153,9 @@ export const ResearchDocumentsPanel: React.FC<ResearchDocumentsPanelProps> = ({
         highlighted ? 'files-attention' : ''
       } ${className}`}
     >
-      <header className="flex items-center gap-2 border-b border-line px-4 py-3">
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line px-4 py-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-[13px] font-semibold text-ink">Files to search</h2>
-          <p className="mt-0.5 truncate text-xs tabular-nums text-ink-muted" aria-live="polite">
-            {summary}
-          </p>
         </div>
         {attached.length > 0 && (
           <div className="flex items-center gap-1.5">
@@ -174,6 +174,14 @@ export const ResearchDocumentsPanel: React.FC<ResearchDocumentsPanelProps> = ({
             </button>
           </div>
         )}
+        <p
+          className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-ink-muted"
+          role="status"
+          aria-live="polite"
+        >
+          {summary && <span className="truncate">{summary}</span>}
+          <PreparingBadge count={attached.length > 0 ? preparing : 0} />
+        </p>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">

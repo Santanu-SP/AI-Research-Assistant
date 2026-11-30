@@ -9,6 +9,7 @@ import {
   isDocumentPending,
 } from '../../services/documents.service';
 import { ingestionStep } from '../../lib/ingestionProgress';
+import { ProgressTrack, StatusPill, type StatusTone } from '../documents/IngestionStatus';
 import { Document } from '../../types/document';
 import { useToast } from '../../app/ToastContext';
 import { useSessionDataCache } from '../../app/SessionDataCacheContext';
@@ -30,6 +31,8 @@ interface QueuedItem {
   errorMessage?: string;
   /** The server's current step while the file is being prepared. */
   stepLabel?: string;
+  stepTone?: 'queued' | 'working';
+  stepPercent?: number | null;
 }
 
 interface ProjectUploadModalProps {
@@ -110,23 +113,37 @@ const mapServerDocumentStatus = (
   return { status: 'done' };
 };
 
-const StatusIcon: React.FC<{ status: FileItemStatus }> = ({ status }) => {
+const StatusIcon: React.FC<{ status: FileItemStatus; queued?: boolean }> = ({ status, queued = false }) => {
+  if (status === 'processing' && queued) return <Clock className="w-4 h-4 shrink-0 text-warning" />;
   switch (status) {
     case 'done':
-      return <CheckCircle2 className="w-4 h-4 text-accent" />;
+      return <CheckCircle2 className="w-4 h-4 shrink-0 text-accent" />;
     case 'duplicate':
-      return <AlertCircle className="w-4 h-4 text-warning" />;
+      return <AlertCircle className="w-4 h-4 shrink-0 text-warning" />;
     case 'failed':
-      return <AlertCircle className="w-4 h-4 text-danger" />;
+      return <AlertCircle className="w-4 h-4 shrink-0 text-danger" />;
     case 'uploading':
     case 'processing':
       return (
-        <span className="w-4 h-4 border-2 border-accent/30 border-t-accent rounded-full animate-spin block" />
+        <span className="status-spinner !h-4 !w-4 !border-2 text-info" />
       );
     default:
-      return <Clock className="w-4 h-4 text-ink-muted" />;
+      return <Clock className="w-4 h-4 shrink-0 text-ink-muted" />;
   }
 };
+
+const STATUS_TONES: Record<FileItemStatus, StatusTone> = {
+  waiting: 'neutral',
+  uploading: 'working',
+  processing: 'working',
+  done: 'ready',
+  duplicate: 'queued',
+  failed: 'failed',
+};
+
+/** Row look for each item: queued and working rows get a highlight and a bar. */
+const itemTone = (item: QueuedItem): StatusTone =>
+  item.status === 'processing' && item.stepTone ? item.stepTone : STATUS_TONES[item.status];
 
 const STATUS_LABELS: Record<FileItemStatus, string> = {
   waiting: 'Waiting',
@@ -185,8 +202,10 @@ export const ProjectUploadModal: React.FC<ProjectUploadModalProps> = ({
           const fresh = resolvedById.get(item.documentId);
           if (!fresh) return item;
           if (isDocumentPending(fresh)) {
-            const stepLabel = ingestionStep(fresh).label;
-            return stepLabel === item.stepLabel ? item : { ...item, stepLabel };
+            const step = ingestionStep(fresh);
+            return step.label === item.stepLabel && step.percent === item.stepPercent
+              ? item
+              : { ...item, stepLabel: step.label, stepTone: step.tone, stepPercent: step.percent };
           }
           anyFinished = true;
           const mapped = mapServerDocumentStatus(fresh);
@@ -557,37 +576,39 @@ export const ProjectUploadModal: React.FC<ProjectUploadModalProps> = ({
 
           {queue.length > 0 && (
             <div className="space-y-2 max-h-52 overflow-y-auto">
-              {queue.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center gap-3 px-3 py-2 bg-canvas border border-line rounded-lg"
-                >
-                  <StatusIcon status={item.status} />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-ink truncate">
-                      {item.label}
-                    </p>
-                    {item.errorMessage && (
-                      <p className="text-[11px] text-danger leading-snug mt-0.5">
-                        {item.errorMessage}
-                      </p>
+              {queue.map((item) => {
+                const tone = itemTone(item);
+                const label =
+                  item.status === 'processing' && item.stepLabel ? item.stepLabel : STATUS_LABELS[item.status];
+                const busy = item.status === 'uploading' || item.status === 'processing';
+                return (
+                  <div
+                    key={item.id}
+                    className="upload-row overflow-hidden px-3 py-2.5 bg-canvas border border-line rounded-lg"
+                    data-state={busy ? (tone === 'queued' ? 'queued' : 'working') : item.status}
+                    aria-busy={busy || undefined}
+                  >
+                    <div className="flex items-center gap-3">
+                      <StatusIcon status={item.status} queued={tone === 'queued'} />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[13px] font-medium text-ink truncate">{item.label}</p>
+                        {item.errorMessage && (
+                          <p className="text-[11px] text-danger leading-snug mt-0.5">{item.errorMessage}</p>
+                        )}
+                      </div>
+                      <StatusPill tone={tone} label={label} live className="shrink-0 max-w-[55%]" />
+                    </div>
+                    {busy && (
+                      <ProgressTrack
+                        className="mt-2"
+                        tone={tone === 'queued' ? 'queued' : 'working'}
+                        percent={item.status === 'processing' ? (item.stepPercent ?? null) : null}
+                        label={`${item.status === 'uploading' ? 'Uploading' : 'Preparing'} ${item.label}`}
+                      />
                     )}
                   </div>
-                  <span
-                    className={`text-[10px] font-medium shrink-0 ${
-                      item.status === 'done'
-                        ? 'text-accent'
-                        : item.status === 'failed'
-                        ? 'text-danger'
-                        : item.status === 'duplicate'
-                        ? 'text-warning'
-                        : 'text-ink-muted'
-                    }`}
-                  >
-                    {item.status === 'processing' && item.stepLabel ? item.stepLabel : STATUS_LABELS[item.status]}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

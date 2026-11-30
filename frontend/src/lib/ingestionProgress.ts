@@ -22,13 +22,15 @@ export interface IngestionStep {
   label: string;
   /** 0-100 when the step is known, otherwise null. */
   percent: number | null;
+  /** "queued" until the server picks the file up, then "working". */
+  tone: 'queued' | 'working';
 }
 
 /** What a file that is still being prepared is doing right now. */
 export const ingestionStep = (doc: ProgressFields): IngestionStep => {
-  if (doc.status === 'uploaded') return { label: 'Waiting to start', percent: 3 };
+  if (doc.status === 'uploaded') return { label: 'Waiting to start', percent: 3, tone: 'queued' };
   const stage = doc.processingStage ?? null;
-  if (!stage || !(stage in STAGE_LABELS)) return { label: 'Preparing…', percent: null };
+  if (!stage || !(stage in STAGE_LABELS)) return { label: 'Preparing…', percent: null, tone: 'working' };
 
   const parts = [STAGE_LABELS[stage]];
   let percent = STAGE_START[stage];
@@ -40,5 +42,5 @@ export const ingestionStep = (doc: ProgressFields): IngestionStep => {
   if (doc.pageCount && doc.pageCount > 0 && (doc.type === 'pdf' || doc.type === 'docx' || !doc.type)) {
     parts.push(`${doc.pageCount} page${doc.pageCount === 1 ? '' : 's'}`);
   }
-  return { label: parts.join(' · '), percent };
+  return { label: parts.join(' · '), percent, tone: 'working' };
 };

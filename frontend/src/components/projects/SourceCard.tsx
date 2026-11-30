@@ -1,9 +1,10 @@
 import React from 'react';
-import { FileText, Folder, Sparkles, Trash2, X } from 'lucide-react';
+import { Clock, FileText, Folder, Sparkles, Trash2, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Document } from '../../types/document';
 import { isDocumentPending } from '../../services/documents.service';
 import { ingestionStep } from '../../lib/ingestionProgress';
+import { ProgressTrack, StatusPill } from '../documents/IngestionStatus';
 
 interface SourceCardProps {
   document: Document;
@@ -35,11 +36,12 @@ const formatDate = (iso: string): string =>
     year: new Date(iso).getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
   }).format(new Date(iso));
 
-const FileGlyph: React.FC<{ type?: string; state: 'ready' | 'preparing' | 'failed'; compact: boolean }> = ({
-  type,
-  state,
-  compact,
-}) => (
+const FileGlyph: React.FC<{
+  type?: string;
+  state: 'ready' | 'preparing' | 'failed';
+  queued?: boolean;
+  compact: boolean;
+}> = ({ type, state, queued = false, compact }) => (
   <span
     className={`relative flex shrink-0 items-center justify-center rounded-md border ${
       compact ? 'h-8 w-7' : 'mt-0.5 h-9 w-8'
@@ -47,13 +49,19 @@ const FileGlyph: React.FC<{ type?: string; state: 'ready' | 'preparing' | 'faile
       state === 'failed'
         ? 'border-danger-line bg-danger-soft text-danger'
         : state === 'preparing'
-          ? 'border-line bg-subtle text-ink-muted'
+          ? queued
+            ? 'border-warning-line bg-warning-soft text-warning'
+            : 'border-info-line bg-info-soft text-info'
           : 'border-line bg-subtle text-ink-soft'
     }`}
     aria-hidden="true"
   >
     {state === 'preparing' ? (
-      <span className="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-line-strong border-t-ink-soft [animation-duration:1.1s]" />
+      queued ? (
+        <Clock className="h-4 w-4" strokeWidth={2} />
+      ) : (
+        <span className="status-spinner !h-3.5 !w-3.5" />
+      )
     ) : (
       <FileText className="h-4 w-4" strokeWidth={1.75} />
     )}
@@ -67,7 +75,8 @@ const FileGlyph: React.FC<{ type?: string; state: 'ready' | 'preparing' | 'faile
 
 /**
  * One document in a list. Users only see three states: ready (opens in the
- * workspace), preparing (a quiet placeholder while the server works on it)
+ * workspace), preparing (a coloured status pill and progress bar while the
+ * server works on it)
  * and a plain failure with retry and remove.
  */
 export const SourceCard: React.FC<SourceCardProps> = ({
@@ -108,7 +117,7 @@ export const SourceCard: React.FC<SourceCardProps> = ({
 
   const name = (
     <>
-      <span className={`block truncate font-medium leading-snug ${compact ? 'text-[13px]' : 'text-sm'} ${state === 'ready' ? 'text-ink' : 'text-ink-soft'}`}>
+      <span className={`block truncate font-medium leading-snug ${compact ? 'text-[13px]' : 'text-sm'} ${state === 'failed' ? 'text-ink-soft' : 'text-ink'}`}>
         {displayName}
       </span>
       {showFileName && <span className="mt-0.5 block truncate text-xs text-ink-muted">{document.name}</span>}
@@ -122,9 +131,10 @@ export const SourceCard: React.FC<SourceCardProps> = ({
       } ${isDeleting ? 'opacity-50' : ''}`}
       data-document-id={document.id}
       data-state={state}
+      data-tone={state === 'preparing' ? step.tone : undefined}
       aria-busy={state === 'preparing' || undefined}
     >
-      <FileGlyph type={document.type} state={state} compact={compact} />
+      <FileGlyph type={document.type} state={state} queued={step.tone === 'queued'} compact={compact} />
 
       <div className="min-w-0 flex-1">
         <div className="flex items-start justify-between gap-3">
@@ -173,29 +183,13 @@ export const SourceCard: React.FC<SourceCardProps> = ({
         </div>
 
         {state === 'preparing' ? (
-          <p className="mt-1 flex items-center gap-2 text-xs text-ink-muted">
-            <span aria-live="polite">{step.label}</span>
-            {step.percent === null ? (
-              <span className="doc-skeleton h-1.5 w-16 rounded-full" aria-hidden="true" />
-            ) : (
-              <span
-                className="relative h-1.5 w-16 overflow-hidden rounded-full bg-subtle"
-                role="progressbar"
-                aria-label={`Preparing ${displayName}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={step.percent}
-              >
-                <span
-                  className="absolute inset-y-0 left-0 rounded-full bg-accent transition-[width] duration-500"
-                  style={{ width: `${step.percent}%` }}
-                />
-              </span>
-            )}
-          </p>
+          <div className="mt-1.5 space-y-2">
+            <StatusPill tone={step.tone} label={step.label} live />
+            <ProgressTrack percent={step.percent} tone={step.tone} label={`Preparing ${displayName}`} />
+          </div>
         ) : state === 'failed' ? (
-          <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-ink-soft">
-            <span>Couldn’t process this file.</span>
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-soft">
+            <StatusPill tone="failed" label="Couldn’t process this file." />
             {onRetry && canEdit && (
               <button
                 type="button"

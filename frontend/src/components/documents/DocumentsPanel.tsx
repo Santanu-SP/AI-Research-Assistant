@@ -8,6 +8,7 @@ import { SourceCard } from '../projects/SourceCard';
 import { ProjectUploadModal } from '../projects/ProjectUploadModal';
 import { DocumentViewer } from './DocumentViewer';
 import { useToast } from '../../app/ToastContext';
+import { PreparingBadge } from './IngestionStatus';
 
 interface DocumentsPanelProps {
   library: DocumentLibrary;
@@ -63,9 +64,11 @@ export const DocumentsPanel: React.FC<DocumentsPanelProps> = ({
       ? isFiltered
         ? 'No matches'
         : 'No files yet'
-      : [readyCount > 0 && `${readyCount} ready`, preparingCount > 0 && `${preparingCount} preparing`]
-          .filter(Boolean)
-          .join(' · ') || `${total} file${total === 1 ? '' : 's'}`;
+      : readyCount > 0
+        ? `${readyCount} ready`
+        : preparingCount > 0
+          ? ''
+          : `${total} file${total === 1 ? '' : 's'}`;
 
   return (
     <section
@@ -75,8 +78,19 @@ export const DocumentsPanel: React.FC<DocumentsPanelProps> = ({
       <header className="flex items-center gap-3 border-b border-line px-4 py-3">
         <div className="min-w-0 flex-1">
           <h2 className="text-[13px] font-semibold text-ink">{title}</h2>
-          <p className="mt-0.5 truncate text-xs tabular-nums text-ink-muted" aria-live="polite">
-            {isLoading ? 'Loading…' : summary}
+          <p
+            className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums text-ink-muted"
+            role="status"
+            aria-live="polite"
+          >
+            {isLoading ? (
+              'Loading…'
+            ) : (
+              <>
+                {summary && <span className="truncate">{summary}</span>}
+                <PreparingBadge count={total > 0 ? preparingCount : 0} />
+              </>
+            )}
           </p>
         </div>
         {!readOnly && (
