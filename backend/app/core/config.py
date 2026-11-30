@@ -252,6 +252,11 @@ class Settings(BaseSettings):
     discovery_semantic_scholar_enabled: bool = True
     discovery_europe_pmc_enabled: bool = True
     semantic_scholar_api_key: str | None = None
+    # General web search & query normalization/intent routing for discovery.
+    discovery_web_search_enabled: bool = True
+    discovery_query_rewrite_enabled: bool = True
+    tavily_api_key: str | None = None
+    brave_search_api_key: str | None = None
     # Optional proxy used only for YouTube transcripts (cloud IPs are often
     # blocked by YouTube). Example: http://user:pass@proxy-host:port
     youtube_proxy_url: str | None = None
@@ -348,6 +353,8 @@ class Settings(BaseSettings):
         "discovery_mailto",
         "openalex_api_key",
         "semantic_scholar_api_key",
+        "tavily_api_key",
+        "brave_search_api_key",
         "youtube_proxy_url",
         "langfuse_public_key",
         "langfuse_secret_key",

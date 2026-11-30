@@ -19,6 +19,7 @@ DiscoveryTrustTier = Literal[
     "institutional",
     "official-documentation",
     "news",
+    "unverified-web",
 ]
 
 

@@ -17,9 +17,10 @@ import re
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 import xml.etree.ElementTree as ET
 
+from bs4 import BeautifulSoup
 import httpx
 
 from app.core.config import Settings
@@ -31,6 +32,7 @@ from app.schemas.discovery import (
     DiscoveryScope,
     DiscoveryTrustTier,
 )
+from app.services.discovery.query_rewrite import DiscoveryQueryIntent, classify_query_intent
 from app.services.ingestion.web import validate_public_url
 
 logger = logging.getLogger(__name__)
@@ -166,11 +168,13 @@ def _is_nsfw_candidate(candidate: DiscoveredSourceCandidate, query_tokens: set[s
 
 
 def _core_query_tokens(text: str) -> list[str]:
-    return [
-        tok
-        for tok in _TOKEN_RE.findall(text.lower())
-        if tok not in _QUERY_STOPWORDS
-    ]
+    return list(
+        dict.fromkeys(
+            tok
+            for tok in _TOKEN_RE.findall(text.lower())
+            if tok not in _QUERY_STOPWORDS
+        )
+    )
 
 
 def distill_search_query(raw_query: str) -> str:
@@ -189,28 +193,8 @@ def distill_search_query(raw_query: str) -> str:
             return " ".join(core[:6])
     return stripped or cleaned
 
-TRUSTED_WEB_DOMAINS: frozenset[str] = frozenset(
+_REPUTABLE_NEWS_DOMAINS: frozenset[str] = frozenset(
     {
-        "wikipedia.org",
-        "en.wikipedia.org",
-        "arxiv.org",
-        "nih.gov",
-        "ncbi.nlm.nih.gov",
-        "pubmed.ncbi.nlm.nih.gov",
-        "who.int",
-        "nature.com",
-        "science.org",
-        "acm.org",
-        "ieee.org",
-        "ietf.org",
-        "w3.org",
-        "python.org",
-        "postgresql.org",
-        "developer.mozilla.org",
-        "react.dev",
-        "fastapi.tiangolo.com",
-        "pytorch.org",
-        "huggingface.co",
         # Reputable news wires, newspapers, and foreign-policy journals
         "reuters.com",
         "apnews.com",
@@ -236,7 +220,48 @@ TRUSTED_WEB_DOMAINS: frozenset[str] = frozenset(
         "crisisgroup.org",
         "dw.com",
         "france24.com",
+        # Business, financial, technology, and automotive outlets
+        "economictimes.indiatimes.com",
+        "livemint.com",
+        "moneycontrol.com",
+        "business-standard.com",
+        "financialexpress.com",
+        "ndtvprofit.com",
+        "ndtv.com",
+        "cnbc.com",
+        "cnbctv18.com",
+        "forbes.com",
+        "techcrunch.com",
+        "theverge.com",
+        "arstechnica.com",
+        "autocarindia.com",
+    }
+)
+
+TRUSTED_WEB_DOMAINS: frozenset[str] = frozenset(
+    {
+        "wikipedia.org",
+        "en.wikipedia.org",
+        "arxiv.org",
+        "nih.gov",
+        "ncbi.nlm.nih.gov",
+        "pubmed.ncbi.nlm.nih.gov",
+        "who.int",
+        "nature.com",
+        "science.org",
+        "acm.org",
+        "ieee.org",
+        "ietf.org",
+        "w3.org",
+        "python.org",
+        "postgresql.org",
+        "developer.mozilla.org",
+        "react.dev",
+        "fastapi.tiangolo.com",
+        "pytorch.org",
+        "huggingface.co",
         "news.google.com",
+        *_REPUTABLE_NEWS_DOMAINS,
     }
 )
 
@@ -266,6 +291,18 @@ _REPUTABLE_NEWS_OUTLETS: tuple[str, ...] = (
     "indian express",
     "hindustan times",
     "times of india",
+    "economic times",
+    "livemint",
+    "moneycontrol",
+    "business standard",
+    "financial express",
+    "ndtv",
+    "cnbc",
+    "forbes",
+    "techcrunch",
+    "the verge",
+    "ars technica",
+    "autocar",
     "council on foreign relations",
     "chatham house",
     "foreign affairs",
@@ -274,6 +311,13 @@ _REPUTABLE_NEWS_OUTLETS: tuple[str, ...] = (
     "dw",
     "france 24",
 )
+
+
+def is_reputable_news_domain(hostname: str | None) -> bool:
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    return any(host == domain or host.endswith(f".{domain}") for domain in _REPUTABLE_NEWS_DOMAINS)
 
 
 def is_trusted_domain(hostname: str | None) -> bool:
@@ -850,8 +894,8 @@ def _parse_news_pubdate(raw_date: str | None) -> tuple[int | None, str | None]:
 
 
 def _is_reputable_outlet(publisher: str | None, url: str | None) -> bool:
-    pub_lower = (publisher or "").lower()
-    if any(outlet in pub_lower for outlet in _REPUTABLE_NEWS_OUTLETS):
+    pub_lower = (publisher or "").strip().lower()
+    if pub_lower == "mint" or any(outlet in pub_lower for outlet in _REPUTABLE_NEWS_OUTLETS):
         return True
     if url:
         host = urlparse(url).hostname
@@ -913,10 +957,8 @@ def _fetch_google_news_rss(
         resp = active.get(
             "https://news.google.com/rss/search",
             params={
-                "q": f"{query.strip()} ({REPUTABLE_NEWS_SITE_QUERY})",
-                "hl": "en-US",
-                "gl": "US",
-                "ceid": "US:en",
+                "q": query.strip(),
+                "hl": "en",
             },
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/rss+xml, application/xml, text/xml"},
         )
@@ -1049,6 +1091,280 @@ def search_reputable_news(
     return list(merged.values())[:limit]
 
 
+def _build_web_candidate(
+    *,
+    title: str,
+    url: str,
+    snippet: str | None = None,
+) -> DiscoveredSourceCandidate | None:
+    clean_title = " ".join((title or "").split()).strip()
+    clean_url = (url or "").strip()
+    if not clean_title or not clean_url:
+        return None
+    try:
+        validated = validate_public_url(clean_url)
+    except AppError:
+        return None
+    if is_junk_source(validated):
+        return None
+    host = (urlparse(validated).hostname or "").lower().removeprefix("www.")
+    if not host or host == "news.google.com":
+        return None
+    trust_tier: DiscoveryTrustTier = (
+        "news"
+        if is_reputable_news_domain(host)
+        else ("official-documentation" if is_trusted_domain(host) else "unverified-web")
+    )
+    clean_snippet = " ".join((snippet or "").split()).strip()
+    return DiscoveredSourceCandidate(
+        candidate_id=_candidate_id("web", validated),
+        provider="web",
+        trust_tier=trust_tier,
+        source_type=SourceType.WEB_PAGE,
+        content_level=ContentLevel.WEB_PAGE,
+        title=clean_title[:1000],
+        authors=[],
+        publication_year=None,
+        publisher=host[:300],
+        abstract=clean_snippet[:20_000] if clean_snippet else None,
+        url=validated[:2048],
+        is_open_access=True,
+    )
+
+
+def _fetch_tavily_web(
+    query: str,
+    *,
+    api_key: str,
+    limit: int,
+    timeout_seconds: float,
+    client: httpx.Client | None,
+) -> list[DiscoveredSourceCandidate]:
+    own_client = client is None
+    active = client or httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=4.0))
+    try:
+        resp = active.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": api_key,
+                "query": query.strip(),
+                "max_results": min(max(limit, 1), 10),
+                "search_depth": "basic",
+            },
+            headers={"Content-Type": "application/json"},
+        )
+        if resp.status_code != 200:
+            return []
+        payload = resp.json()
+    except Exception:
+        return []
+    finally:
+        if own_client:
+            active.close()
+
+    candidates: list[DiscoveredSourceCandidate] = []
+    for item in payload.get("results") or []:
+        cand = _build_web_candidate(
+            title=str(item.get("title") or ""),
+            url=str(item.get("url") or ""),
+            snippet=str(item.get("content") or ""),
+        )
+        if cand is not None:
+            candidates.append(cand)
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def _fetch_brave_web(
+    query: str,
+    *,
+    api_key: str,
+    limit: int,
+    timeout_seconds: float,
+    client: httpx.Client | None,
+) -> list[DiscoveredSourceCandidate]:
+    own_client = client is None
+    active = client or httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=4.0))
+    try:
+        resp = active.get(
+            "https://api.search.brave.com/res/v1/web/search",
+            params={"q": query.strip(), "count": min(max(limit, 1), 10)},
+            headers={"Accept": "application/json", "X-Subscription-Token": api_key},
+        )
+        if resp.status_code != 200:
+            return []
+        payload = resp.json()
+    except Exception:
+        return []
+    finally:
+        if own_client:
+            active.close()
+
+    candidates: list[DiscoveredSourceCandidate] = []
+    for item in ((payload.get("web") or {}).get("results")) or []:
+        cand = _build_web_candidate(
+            title=str(item.get("title") or ""),
+            url=str(item.get("url") or ""),
+            snippet=str(item.get("description") or ""),
+        )
+        if cand is not None:
+            candidates.append(cand)
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def _unwrap_duckduckgo_url(raw_href: str) -> str:
+    href = (raw_href or "").strip()
+    if href.startswith("//"):
+        href = f"https:{href}"
+    parsed = urlparse(href)
+    if (parsed.hostname or "").lower().endswith("duckduckgo.com"):
+        if parsed.path.startswith("/l/"):
+            uddg = (parse_qs(parsed.query).get("uddg") or [""])[0]
+            if uddg:
+                return unquote(uddg)
+        return ""
+    return href
+
+
+def _fetch_duckduckgo_html(
+    query: str,
+    *,
+    limit: int,
+    timeout_seconds: float,
+    client: httpx.Client | None,
+) -> list[DiscoveredSourceCandidate]:
+    own_client = client is None
+    active = client or httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=4.0))
+    try:
+        resp = active.get(
+            "https://html.duckduckgo.com/html/",
+            params={"q": query.strip()},
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                ),
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        if resp.status_code != 200:
+            return []
+        soup = BeautifulSoup(resp.text, "html.parser")
+    except Exception:
+        return []
+    finally:
+        if own_client:
+            active.close()
+
+    candidates: list[DiscoveredSourceCandidate] = []
+    for block in soup.select(".result"):
+        link_el = block.select_one("a.result__a")
+        if link_el is None:
+            continue
+        target_url = _unwrap_duckduckgo_url(str(link_el.get("href") or ""))
+        if not target_url:
+            continue
+        title = " ".join(link_el.get_text(" ", strip=True).split()).strip()
+        snippet_el = block.select_one(".result__snippet")
+        snippet = " ".join(snippet_el.get_text(" ", strip=True).split()).strip() if snippet_el else ""
+        cand = _build_web_candidate(title=title, url=target_url, snippet=snippet)
+        if cand is not None:
+            candidates.append(cand)
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def _fetch_bing_web_rss(
+    query: str,
+    *,
+    limit: int,
+    timeout_seconds: float,
+    client: httpx.Client | None,
+) -> list[DiscoveredSourceCandidate]:
+    own_client = client is None
+    active = client or httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=4.0))
+    try:
+        resp = active.get(
+            "https://www.bing.com/search",
+            params={"q": query.strip(), "format": "rss"},
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/rss+xml, application/xml, text/xml"},
+        )
+        if resp.status_code != 200:
+            return []
+        root = ET.fromstring(resp.text)
+    except Exception:
+        return []
+    finally:
+        if own_client:
+            active.close()
+
+    candidates: list[DiscoveredSourceCandidate] = []
+    for item in root.findall("./channel/item"):
+        title = " ".join((item.findtext("title") or "").split()).strip()
+        link = (item.findtext("link") or "").strip()
+        snippet = strip_jats_xml(item.findtext("description")) or ""
+        cand = _build_web_candidate(title=title, url=link, snippet=snippet)
+        if cand is not None:
+            candidates.append(cand)
+        if len(candidates) >= limit:
+            break
+    return candidates
+
+
+def search_web_sources(
+    query: str,
+    *,
+    limit: int = 5,
+    timeout_seconds: float = 8.0,
+    settings: Settings | None = None,
+    client: httpx.Client | None = None,
+) -> list[DiscoveredSourceCandidate]:
+    """Search the open web using Tavily/Brave if configured, else keyless DuckDuckGo/Bing."""
+    cleaned = " ".join((query or "").split()).strip()
+    if not cleaned:
+        return []
+    tavily_key = settings.tavily_api_key if settings else None
+    if tavily_key:
+        items = _fetch_tavily_web(
+            cleaned,
+            api_key=tavily_key,
+            limit=limit,
+            timeout_seconds=timeout_seconds,
+            client=client,
+        )
+        if items:
+            return items
+    brave_key = settings.brave_search_api_key if settings else None
+    if brave_key:
+        items = _fetch_brave_web(
+            cleaned,
+            api_key=brave_key,
+            limit=limit,
+            timeout_seconds=timeout_seconds,
+            client=client,
+        )
+        if items:
+            return items
+    ddg_items = _fetch_duckduckgo_html(
+        cleaned,
+        limit=limit,
+        timeout_seconds=timeout_seconds,
+        client=client,
+    )
+    if ddg_items:
+        return ddg_items
+    return _fetch_bing_web_rss(
+        cleaned,
+        limit=limit,
+        timeout_seconds=timeout_seconds,
+        client=client,
+    )
+
+
 def search_wikipedia(
     query: str,
     *,
@@ -1158,6 +1474,7 @@ def _provider_priority(provider: DiscoveryProviderName) -> int:
         "europepmc": 4,
         "crossref": 3,
         "arxiv": 2,
+        "web": 2,
         "wikipedia": 1,
         "news": 1,
     }.get(provider, 0)
@@ -1224,11 +1541,16 @@ def _evaluate_candidate(
         "official-documentation": 2.5,
         "institutional": 2.0,
         "news": 2.0,
+        "unverified-web": 0.25,
     }.get(candidate.trust_tier, 1.0)
     full_text_bonus = (
-        2.0
-        if candidate.open_access_pdf_url or candidate.content_level == ContentLevel.WEB_PAGE
-        else 0.0
+        0.5
+        if candidate.trust_tier == "unverified-web"
+        else (
+            2.0
+            if candidate.open_access_pdf_url or candidate.content_level == ContentLevel.WEB_PAGE
+            else 0.0
+        )
     )
     title_lower = candidate.title.lower()
     title_tokens = set(_TOKEN_RE.findall(title_lower))
@@ -1250,7 +1572,11 @@ def _evaluate_candidate(
     )
 
     wiki_topic_bonus = 0.0
-    if candidate.provider in {"wikipedia", "news"} and active_subject:
+    if (
+        candidate.provider in {"wikipedia", "news", "web"}
+        and candidate.trust_tier != "unverified-web"
+        and active_subject
+    ):
         if subject_title_hits == len(active_subject):
             wiki_topic_bonus = 5.5
         elif subject_title_hits >= 1 and subject_any_hits == len(active_subject):
@@ -1340,6 +1666,7 @@ _RESERVED_SLOT_ORDER: tuple[str, ...] = (
     "europepmc",
     "crossref",
     "arxiv",
+    "web",
     "wikipedia",
     "news",
 )
@@ -1389,6 +1716,7 @@ def search_curated_sources(
     limit: int = 8,
     settings: Settings | None = None,
     strict_relevance: bool = False,
+    intent: DiscoveryQueryIntent | None = None,
     client: httpx.Client | None = None,
 ) -> ProviderSearchOutcome:
     cleaned = " ".join(query.split()).strip()
@@ -1408,10 +1736,11 @@ def search_curated_sources(
     if strict_relevance and is_vague_discovery_query(cleaned):
         return ProviderSearchOutcome(items=[], provider_errors=[])
 
+    resolved_intent = intent or classify_query_intent(cleaned)
     distilled = distill_search_query(cleaned)
     core_list = _core_query_tokens(distilled)
     subject_list = [tok for tok in core_list if tok not in _WIKI_QUALIFIERS]
-    wiki_query = " ".join(subject_list[:4]) if len(subject_list) >= 2 else distilled
+    web_query = " ".join(subject_list[:6]) if len(subject_list) >= 2 else distilled
 
     timeout = min(float(settings.discovery_timeout_seconds if settings else 8.0), 8.0)
     mailto = settings.discovery_mailto if settings else None
@@ -1420,7 +1749,8 @@ def search_curated_sources(
     per_provider = min(max(limit, 3), 8)
 
     tasks: dict[str, Any] = {}
-    if scope in {"all", "scholarly"}:
+    include_scholarly = scope == "scholarly" or (scope == "all" and resolved_intent != "news_web")
+    if include_scholarly:
         tasks["openalex"] = lambda: search_openalex(
             distilled,
             limit=per_provider,
@@ -1449,11 +1779,19 @@ def search_curated_sources(
             )
     if scope in {"all", "web"}:
         tasks["wikipedia"] = lambda: search_wikipedia(
-            wiki_query, limit=min(per_provider, 4), timeout_seconds=timeout, client=client
+            web_query, limit=min(per_provider, 4), timeout_seconds=timeout, client=client
         )
         tasks["news"] = lambda: search_reputable_news(
-            wiki_query, limit=min(per_provider, 4), timeout_seconds=timeout, client=client
+            web_query, limit=min(per_provider, 4), timeout_seconds=timeout, client=client
         )
+        if settings is None or settings.discovery_web_search_enabled:
+            tasks["web"] = lambda: search_web_sources(
+                web_query,
+                limit=min(per_provider, 5),
+                timeout_seconds=timeout,
+                settings=settings,
+                client=client,
+            )
 
     raw_items: list[DiscoveredSourceCandidate] = []
     errors: list[str] = []
@@ -1504,7 +1842,7 @@ def search_curated_sources(
 
     core_terms = set(core_list) or set(_TOKEN_RE.findall(cleaned.lower()))
     subject_terms = set(subject_list)
-    subject_phrase = wiki_query.lower() if len(subject_list) >= 2 else ""
+    subject_phrase = web_query.lower() if len(subject_list) >= 2 else ""
     raw_query_tokens = set(_TOKEN_RE.findall(cleaned.lower()))
 
     scored: list[tuple[float, DiscoveredSourceCandidate]] = []
@@ -1521,12 +1859,35 @@ def search_curated_sources(
                 continue
             if subject_len >= 2 and title_hits == 0 and any_hits < 2:
                 continue
+            if subject_len >= 3 and any_hits < 2:
+                continue
             if score < 3.5:
                 continue
         scored.append((score, item))
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
+    verified_scored = [
+        (score, item) for score, item in scored if item.trust_tier != "unverified-web"
+    ]
+    unverified_scored = [
+        (score, item) for score, item in scored if item.trust_tier == "unverified-web"
+    ]
+    verified_threshold = min(limit, 3)
+    if len(verified_scored) >= verified_threshold:
+        selected = (
+            _diverse_top(verified_scored, limit)
+            if scope == "all"
+            else [item for _, item in verified_scored[:limit]]
+        )
+    else:
+        verified_items = (
+            _diverse_top(verified_scored, limit)
+            if scope == "all"
+            else [item for _, item in verified_scored[:limit]]
+        )
+        remaining_slots = max(0, limit - len(verified_items))
+        selected = [*verified_items, *(item for _, item in unverified_scored[:remaining_slots])]
     return ProviderSearchOutcome(
-        items=_diverse_top(scored, limit) if scope == "all" else [item for _, item in scored[:limit]],
+        items=selected,
         provider_errors=errors,
     )

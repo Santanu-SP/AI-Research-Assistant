@@ -31,6 +31,7 @@ from app.schemas.discovery import (
 from app.services.collaboration.access import actor_for_user, require_project_access
 from app.services.discovery import fulltext
 from app.services.discovery.providers import normalize_doi, search_curated_sources
+from app.services.discovery.query_rewrite import DiscoveryQueryIntent
 from app.services.documents.records import _remove_document
 from app.services.documents.storage import LocalDocumentStorage, R2DocumentStorage
 from app.services.ingestion.pipeline import (
@@ -91,6 +92,7 @@ def search_and_annotate(
     project_id: UUID | None,
     settings: Settings,
     strict_relevance: bool = False,
+    intent: DiscoveryQueryIntent | None = None,
     client: httpx.Client | None = None,
 ) -> DiscoverySearchResponse:
     if not settings.discovery_enabled:
@@ -110,6 +112,7 @@ def search_and_annotate(
         limit=min(limit, settings.discovery_max_results),
         settings=settings,
         strict_relevance=strict_relevance,
+        intent=intent,
         client=client,
     )
     annotated: list[DiscoveredSourceCandidate] = []
@@ -653,11 +656,9 @@ def _ingest_single_candidate(
                 content_level = ContentLevel.WEB_PAGE
 
     # 2b. Try curated Web article / fallback HTML extraction when PDF/API text wasn't obtained
-    is_google_news_wrapper = "news.google.com/" in validated_url and bool(candidate.abstract)
     if (
         parsed is None
         and fetch_full_text
-        and not is_google_news_wrapper
         and (candidate.provider in {"wikipedia", "news", "web"} or not candidate.abstract)
     ):
         try:
@@ -674,8 +675,20 @@ def _ingest_single_candidate(
                 ingestion_version=settings.ingestion_version,
             )
             content_level = ContentLevel.WEB_PAGE
-            if candidate.provider not in {"wikipedia", "news"} and not fulltext.is_substantial_text(
-                "\n".join(node.text for node in parsed.nodes)
+            extracted_text = "\n".join(node.text for node in parsed.nodes)
+            extracted_lower = extracted_text.lower()
+            is_google_stub = (
+                "consent.google.com" in extracted_lower
+                or "before you continue to google" in extracted_lower
+            )
+            if candidate.provider in {"news", "web"} and (
+                is_google_stub
+                or len(extracted_text.strip()) < max(200, len((candidate.abstract or "").strip()))
+            ):
+                logger.info("Web/news page for %s was too short or a consent stub; keeping snippet", candidate.title)
+                parsed = None
+            elif candidate.provider not in {"wikipedia", "news", "web"} and not fulltext.is_substantial_text(
+                extracted_text
             ):
                 # A paper's landing page that only shows a login form or a
                 # teaser is not the paper.
