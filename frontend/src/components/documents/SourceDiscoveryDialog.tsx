@@ -63,6 +63,10 @@ const TRUST_BADGE: Record<
     label: 'News',
     className: 'border-line bg-subtle text-ink-soft',
   },
+  'unverified-web': {
+    label: 'Unverified web',
+    className: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+  },
 };
 
 const contentLevelBadge = (candidate: DiscoveredSourceCandidate): string => {

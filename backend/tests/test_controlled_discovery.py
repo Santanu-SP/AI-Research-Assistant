@@ -975,3 +975,496 @@ def test_explicit_url_in_query_returns_direct_web_candidate() -> None:
     assert outcome.items[0].url == "https://fastapi.tiangolo.com"
     assert outcome.items[0].publisher == "fastapi.tiangolo.com"
     assert blocked_only.items == []
+
+
+def test_intent_classification_dedup_and_query_rewrite() -> None:
+    from types import SimpleNamespace
+    from app.services.discovery import query_rewrite
+
+    assert query_rewrite.classify_query_intent("Tata Motors Apollo Tyres deal") == "news_web"
+    assert (
+        query_rewrite.classify_query_intent("attention is all you need transformer paper")
+        == "scholarly"
+    )
+    assert query_rewrite.classify_query_intent("FastAPI Python framework") == "general"
+
+    # Repeated terms like "deal" must not consume extra slots in the 6-token budget.
+    distilled = discovery_providers.distill_search_query(
+        "Tell me about the deal of Tata Motors and Apollo Tyres, what is the deal about, why deal happened?"
+    )
+    assert distilled == "deal tata motors apollo tyres"
+
+    class _MockRouter:
+        def __init__(self, content: str | None = None, exc: Exception | None = None) -> None:
+            self._content = content
+            self._exc = exc
+
+        def generate(self, *_args, **_kwargs):
+            if self._exc is not None:
+                raise self._exc
+            return SimpleNamespace(content=self._content or "")
+
+    settings = Settings(app_environment="development", generation_runtime="router")
+    plan = query_rewrite.rewrite_discovery_query(
+        "Tell me about the deal of Tata Motors and Appolo Tyres, what is the del about, why deal happened?",
+        settings=settings,
+        router=_MockRouter(
+            content='```json\n{"query": "Tata Motors Apollo Tyres deal", "intent": "news_web"}\n```'
+        ),
+    )
+    assert plan.search_query == "Tata Motors Apollo Tyres deal"
+    assert plan.intent == "news_web"
+
+    # Falls back cleanly on LLM timeout/error.
+    fallback_plan = query_rewrite.rewrite_discovery_query(
+        "Tata Motors Apollo Tyres deal",
+        settings=settings,
+        router=_MockRouter(exc=RuntimeError("timeout")),
+    )
+    assert fallback_plan.search_query == "Tata Motors Apollo Tyres deal"
+    assert fallback_plan.intent == "news_web"
+
+
+def test_web_search_duckduckgo_and_bing_fallback() -> None:
+    ddg_html = """
+    <html><body>
+      <div class="result results_links">
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Feconomictimes.indiatimes.com%2Findustry%2Fauto%2Ftata-motors-apollo-tyres-deal">
+          Tata Motors and Apollo Tyres OEM Supply Partnership
+        </a>
+        <a class="result__snippet">Apollo Tyres supplies OEM tyres for Tata Motors passenger and EV models.</a>
+      </div>
+      <div class="result results_links">
+        <a class="result__a" href="https://www.quora.com/What-about-Tata-Motors">Quora Junk Result</a>
+        <a class="result__snippet">Should be filtered out as junk domain.</a>
+      </div>
+    </body></html>
+    """
+    bing_web_rss = """<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0">
+      <channel>
+        <item>
+          <title>Tata Power and Apollo Tyres EV Charging Deal</title>
+          <link>https://www.livemint.com/companies/news/tata-power-apollo-tyres-ev-charging</link>
+          <description>Tata Power partnered with Apollo Tyres to install EV chargers across outlets.</description>
+        </item>
+      </channel>
+    </rss>"""
+
+    def ddg_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "html.duckduckgo.com":
+            return httpx.Response(200, text=ddg_html)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(ddg_handler)) as ddg_client:
+        ddg_items = discovery_providers.search_web_sources(
+            "Tata Motors Apollo Tyres deal", limit=5, client=ddg_client
+        )
+
+    assert len(ddg_items) == 1
+    assert ddg_items[0].provider == "web"
+    assert ddg_items[0].trust_tier == "news"
+    assert ddg_items[0].publisher == "economictimes.indiatimes.com"
+    assert (
+        ddg_items[0].url
+        == "https://economictimes.indiatimes.com/industry/auto/tata-motors-apollo-tyres-deal"
+    )
+
+    def bing_fallback_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "html.duckduckgo.com":
+            return httpx.Response(503, text="Rate limited")
+        if request.url.host == "www.bing.com":
+            return httpx.Response(200, text=bing_web_rss)
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(bing_fallback_handler)) as bing_client:
+        bing_items = discovery_providers.search_web_sources(
+            "Tata Power Apollo Tyres deal", limit=5, client=bing_client
+        )
+
+    assert len(bing_items) == 1
+    assert bing_items[0].publisher == "livemint.com"
+    assert bing_items[0].trust_tier == "news"
+
+
+def test_news_web_intent_skips_scholarly_and_drops_single_token_noise() -> None:
+    requested_hosts: list[str] = []
+    assert discovery_providers._is_reputable_outlet("Economic Times", None) is True
+    assert discovery_providers._is_reputable_outlet("Mint", "https://www.livemint.com/news") is True
+
+    ddg_html = """
+    <html><body>
+      <div class="result">
+        <a class="result__a" href="https://www.business-standard.com/companies/news/tata-motors-apollo-tyres-deal">
+          Tata Motors and Apollo Tyres Partnership Details
+        </a>
+        <a class="result__snippet">Details on the Tata Motors and Apollo Tyres supply deal and EV tie-up.</a>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://example.org/math-del-pezzo">
+          Algebraic Surfaces and del Pezzo Monodromy
+        </a>
+        <a class="result__snippet">Pure mathematics study of del Pezzo surfaces.</a>
+      </div>
+    </body></html>
+    """
+    news_rss = """<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0" xmlns:News="http://schemas.microsoft.com/news/2008">
+      <channel>
+        <item>
+          <title>Tata Motors Apollo Tyres deal explained</title>
+          <link>https://economictimes.indiatimes.com/markets/tata-motors-apollo-tyres</link>
+          <description>Why the Tata Motors and Apollo Tyres deal happened for EV and OEM supply.</description>
+          <pubDate>Mon, 23 Nov 2026 12:00:00 GMT</pubDate>
+          <News:Source>Economic Times</News:Source>
+        </item>
+      </channel>
+    </rss>"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_hosts.append(request.url.host)
+        if request.url.host == "html.duckduckgo.com":
+            return httpx.Response(200, text=ddg_html)
+        if request.url.host == "www.bing.com" and "/news/search" in request.url.path:
+            return httpx.Response(200, text=news_rss)
+        if request.url.host == "en.wikipedia.org":
+            return httpx.Response(200, json={"query": {"pages": {}}})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        outcome = discovery_providers.search_curated_sources(
+            "Tell me about the deal of Tata Motors and Apollo Tyres, what is the deal about, why deal happened?",
+            scope="all",
+            strict_relevance=True,
+            client=client,
+        )
+
+    # Scholarly providers must not be queried for a business/news_web question.
+    assert "api.openalex.org" not in requested_hosts
+    assert "export.arxiv.org" not in requested_hosts
+    assert "api.crossref.org" not in requested_hosts
+
+    # Single-token off-topic match ("del") is filtered out; relevant web & news remain.
+    titles = [item.title for item in outcome.items]
+    assert "Algebraic Surfaces and del Pezzo Monodromy" not in titles
+    assert "Tata Motors and Apollo Tyres Partnership Details" in titles
+    assert "Tata Motors Apollo Tyres deal explained" in titles
+
+    # Interleaving without scholarly items keeps web, news, and wikipedia balanced.
+    from app.schemas.discovery import DiscoveredSourceCandidate
+    from app.services.rag import query as query_mod
+
+    wiki = DiscoveredSourceCandidate(
+        candidate_id="wiki-tata",
+        provider="wikipedia",
+        trust_tier="institutional",
+        source_type=SourceType.WEB_PAGE,
+        content_level=ContentLevel.WEB_PAGE,
+        title="Tata Motors",
+        publisher="Wikipedia",
+        abstract="Tata Motors is an Indian automotive manufacturer.",
+        url="https://en.wikipedia.org/wiki/Tata_Motors",
+    )
+    ordered = query_mod._select_diverse_discovery_candidates(
+        [outcome.items[0], outcome.items[1], wiki],
+        scope="all",
+    )
+    assert {item.provider for item in ordered[:3]} == {"web", "news", "wikipedia"}
+
+
+def test_unverified_web_trust_tier_fallback_gating_and_prompt_transparency() -> None:
+    from app.schemas.rag import EvidenceItem
+    from app.services.rag.generation import build_grounding_prompt
+
+    # _build_web_candidate assigns distinct trust tiers based on domain verification.
+    news_cand = discovery_providers._build_web_candidate(
+        title="Reuters Deal Report",
+        url="https://www.reuters.com/business/autos/tata-apollo",
+        snippet="Verified news report.",
+    )
+    doc_cand = discovery_providers._build_web_candidate(
+        title="Python Docs",
+        url="https://docs.python.org/3/library/asyncio.html",
+        snippet="Official documentation.",
+    )
+    unverified_cand = discovery_providers._build_web_candidate(
+        title="Random Auto Blog",
+        url="https://random-auto-blog.example/tata-apollo-deal",
+        snippet="Unverified blog commentary.",
+    )
+    assert news_cand is not None and news_cand.trust_tier == "news"
+    assert doc_cand is not None and doc_cand.trust_tier == "official-documentation"
+    assert unverified_cand is not None and unverified_cand.trust_tier == "unverified-web"
+
+    # When >= 3 verified candidates exist, unverified-web candidates are excluded.
+    ddg_mixed_html = """
+    <html><body>
+      <div class="result">
+        <a class="result__a" href="https://random-auto-blog.example/tata-motors-apollo-tyres-deal">
+          Tata Motors Apollo Tyres Deal Blog
+        </a>
+        <a class="result__snippet">Blog commentary on Tata Motors and Apollo Tyres deal.</a>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://www.business-standard.com/tata-motors-apollo-tyres-deal">
+          Tata Motors Apollo Tyres Deal Business Standard
+        </a>
+        <a class="result__snippet">Business Standard report on Tata Motors Apollo Tyres deal.</a>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://www.livemint.com/tata-motors-apollo-tyres-deal">
+          Tata Motors Apollo Tyres Deal Mint
+        </a>
+        <a class="result__snippet">Mint report on Tata Motors Apollo Tyres deal.</a>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://www.reuters.com/tata-motors-apollo-tyres-deal">
+          Tata Motors Apollo Tyres Deal Reuters
+        </a>
+        <a class="result__snippet">Reuters report on Tata Motors Apollo Tyres deal.</a>
+      </div>
+    </body></html>
+    """
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, text=ddg_mixed_html)
+            if req.url.host == "html.duckduckgo.com"
+            else httpx.Response(404)
+        )
+    ) as client:
+        enough_verified = discovery_providers.search_curated_sources(
+            "Tata Motors Apollo Tyres deal",
+            scope="all",
+            limit=4,
+            strict_relevance=True,
+            client=client,
+        )
+    assert len(enough_verified.items) >= 3
+    assert all(item.trust_tier != "unverified-web" for item in enough_verified.items)
+
+    # When < 3 verified candidates exist, unverified-web candidates are included as fallback behind verified ones.
+    ddg_sparse_html = """
+    <html><body>
+      <div class="result">
+        <a class="result__a" href="https://random-auto-blog.example/tata-motors-apollo-tyres-deal">
+          Tata Motors Apollo Tyres Deal Blog A
+        </a>
+        <a class="result__snippet">Unverified blog A on Tata Motors and Apollo Tyres deal.</a>
+      </div>
+      <div class="result">
+        <a class="result__a" href="https://www.reuters.com/tata-motors-apollo-tyres-deal">
+          Tata Motors Apollo Tyres Deal Reuters
+        </a>
+        <a class="result__snippet">Reuters report on Tata Motors Apollo Tyres deal.</a>
+      </div>
+    </body></html>
+    """
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, text=ddg_sparse_html)
+            if req.url.host == "html.duckduckgo.com"
+            else httpx.Response(404)
+        )
+    ) as client:
+        fallback_outcome = discovery_providers.search_curated_sources(
+            "Tata Motors Apollo Tyres deal",
+            scope="all",
+            limit=4,
+            strict_relevance=True,
+            client=client,
+        )
+    assert fallback_outcome.items[0].trust_tier == "news"
+    assert any(item.trust_tier == "unverified-web" for item in fallback_outcome.items)
+
+    # Grounding prompt flags unverified-web sources and demands contradiction & source-count reporting.
+    prompt = build_grounding_prompt(
+        "Tell me about the Tata Motors Apollo Tyres deal",
+        [
+            EvidenceItem(
+                source_id="S1",
+                node_id="n1",
+                document_id=UUID("11111111-1111-1111-1111-111111111111"),
+                source_type=SourceType.WEB_PAGE,
+                content_level=ContentLevel.WEB_PAGE,
+                chunk_id=UUID("22222222-2222-2222-2222-222222222222"),
+                paper_title="Blog A",
+                authors=None,
+                doi=None,
+                page=1,
+                section="Overview",
+                publisher="blog-a.example",
+                trust_tier="unverified-web",
+                year=2026,
+                text="Blog A claims a partnership.",
+                rerank_score=0.8,
+            ),
+            EvidenceItem(
+                source_id="S2",
+                node_id="n2",
+                document_id=UUID("33333333-3333-3333-3333-333333333333"),
+                source_type=SourceType.WEB_PAGE,
+                content_level=ContentLevel.WEB_PAGE,
+                chunk_id=UUID("44444444-4444-4444-4444-444444444444"),
+                paper_title="Reuters Report",
+                authors=None,
+                doi=None,
+                page=1,
+                section="Overview",
+                publisher="Reuters",
+                trust_tier="news",
+                year=2026,
+                text="Reuters states routine OEM tyre supply.",
+                rerank_score=0.9,
+            ),
+        ],
+    )
+    assert 'trust_tier="unverified-web"' in prompt
+    assert 'trust_tier="news"' in prompt
+    assert "1 of 2 source(s)" in prompt
+    assert "how many websites/sources" in prompt.lower()
+    assert "source agreement and contradictions" in prompt.lower()
+
+
+def test_trust_audit_intent_ordering_and_report_labeling() -> None:
+    from app.domain.reports import SourceType as ReportSourceType
+    from app.schemas.discovery import DiscoveredSourceCandidate
+    from app.schemas.rag import EvidenceItem, ValidatedCitation
+    from app.services.discovery import query_rewrite
+    from app.services.rag import query as query_mod
+
+    # Engineering/science queries with words like "motors" or "steel" stay general (not news_web).
+    assert query_rewrite.classify_query_intent("electric motors efficiency") == "general"
+    assert query_rewrite.classify_query_intent("steel alloy tensile strength") == "general"
+    assert query_rewrite.classify_query_intent("Tata Motors Apollo Tyres deal") == "news_web"
+
+    # Unverified web candidates never displace verified sources in _select_diverse_discovery_candidates.
+    unverified_first = DiscoveredSourceCandidate(
+        candidate_id="web-unverified",
+        provider="web",
+        trust_tier="unverified-web",
+        source_type=SourceType.WEB_PAGE,
+        content_level=ContentLevel.WEB_PAGE,
+        title="Random Blog",
+        publisher="blog.example",
+        abstract="Unverified post.",
+        url="https://blog.example/post",
+    )
+    news_cand = DiscoveredSourceCandidate(
+        candidate_id="news-reuters",
+        provider="news",
+        trust_tier="news",
+        source_type=SourceType.WEB_PAGE,
+        content_level=ContentLevel.WEB_PAGE,
+        title="Reuters Article",
+        publisher="Reuters",
+        abstract="Verified news.",
+        url="https://www.reuters.com/world/item",
+    )
+    wiki_cand = DiscoveredSourceCandidate(
+        candidate_id="wiki-item",
+        provider="wikipedia",
+        trust_tier="institutional",
+        source_type=SourceType.WEB_PAGE,
+        content_level=ContentLevel.WEB_PAGE,
+        title="Wikipedia Entry",
+        publisher="Wikipedia",
+        abstract="Encyclopedia overview.",
+        url="https://en.wikipedia.org/wiki/Item",
+    )
+    ordered = query_mod._select_diverse_discovery_candidates(
+        [unverified_first, news_cand, wiki_cand],
+        scope="all",
+    )
+    assert [item.candidate_id for item in ordered] == [
+        "news-reuters",
+        "wiki-item",
+        "web-unverified",
+    ]
+
+    # _report_source_type never labels unverified-web as institutional, and _report_payload flags publisher.
+    unverified_ev = EvidenceItem(
+        source_id="S1",
+        node_id="n1",
+        document_id=UUID("11111111-1111-1111-1111-111111111111"),
+        source_type=SourceType.WEB_PAGE,
+        content_level=ContentLevel.WEB_PAGE,
+        chunk_id=UUID("22222222-2222-2222-2222-222222222222"),
+        paper_title="Blog Post",
+        authors=None,
+        doi=None,
+        page=1,
+        section="Overview",
+        publisher="blog.example",
+        trust_tier="unverified-web",
+        year=2026,
+        text="Blog Post claim.",
+        rerank_score=0.7,
+    )
+    docs_ev = EvidenceItem(
+        source_id="S2",
+        node_id="n2",
+        document_id=UUID("33333333-3333-3333-3333-333333333333"),
+        source_type=SourceType.WEB_PAGE,
+        content_level=ContentLevel.WEB_PAGE,
+        chunk_id=UUID("44444444-4444-4444-4444-444444444444"),
+        paper_title="FastAPI Docs",
+        authors=None,
+        doi=None,
+        page=1,
+        section="Intro",
+        publisher="fastapi.tiangolo.com",
+        trust_tier="official-documentation",
+        year=2026,
+        text="FastAPI docs claim.",
+        rerank_score=0.9,
+    )
+    assert query_mod._report_source_type(unverified_ev) == ReportSourceType.TECHNICAL_REPORT
+    assert query_mod._report_source_type(docs_ev) == ReportSourceType.OFFICIAL_DOCUMENTATION
+
+    report = query_mod._report_payload(
+        research_id=UUID("55555555-5555-5555-5555-555555555555"),
+        title="Audit Check",
+        answer="Claim from blog [S1] and docs [S2].",
+        citations=[
+            ValidatedCitation(
+                citation_id="S1",
+                node_id="n1",
+                document_id=unverified_ev.document_id,
+                source_type=SourceType.WEB_PAGE,
+                content_level=ContentLevel.WEB_PAGE,
+                chunk_id=unverified_ev.chunk_id,
+                paper_title="Blog Post",
+                authors=None,
+                doi=None,
+                url="https://blog.example/post",
+                publisher="blog.example",
+                trust_tier="unverified-web",
+                year=2026,
+                page=1,
+                section="Overview",
+                excerpt="Blog Post claim.",
+            ),
+            ValidatedCitation(
+                citation_id="S2",
+                node_id="n2",
+                document_id=docs_ev.document_id,
+                source_type=SourceType.WEB_PAGE,
+                content_level=ContentLevel.WEB_PAGE,
+                chunk_id=docs_ev.chunk_id,
+                paper_title="FastAPI Docs",
+                authors=None,
+                doi=None,
+                url="https://fastapi.tiangolo.com",
+                publisher="fastapi.tiangolo.com",
+                trust_tier="official-documentation",
+                year=2026,
+                page=1,
+                section="Intro",
+                excerpt="FastAPI docs claim.",
+            ),
+        ],
+        evidence=[unverified_ev, docs_ev],
+    )
+    assert report.sources[0].publisher == "blog.example (unverified web)"
+    assert report.sources[0].source_type == ReportSourceType.TECHNICAL_REPORT
+    assert report.sources[1].source_type == ReportSourceType.OFFICIAL_DOCUMENTATION

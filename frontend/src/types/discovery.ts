@@ -15,7 +15,8 @@ export type DiscoveryTrustTier =
   | 'preprint'
   | 'institutional'
   | 'official-documentation'
-  | 'news';
+  | 'news'
+  | 'unverified-web';
 
 export interface DiscoveredSourceCandidate {
   candidateId: string;
