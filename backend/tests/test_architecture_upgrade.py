@@ -1723,7 +1723,7 @@ def test_models_catalog_byok_providers_and_local_ollama_fallback(
     providers_by_id = {p["id"]: p for p in status_body["providers"]}
     assert providers_by_id["openai"]["configuredByok"] is True
     assert providers_by_id["openai"]["selectedModel"] == "gpt-4.1-mini"
-    assert "gpt-4o" in providers_by_id["openai"]["suggestedModels"]
+    assert "gpt-6-luna" in providers_by_id["openai"]["suggestedModels"]
     assert "groq" in providers_by_id
     assert "claude" in providers_by_id
     assert "grok" in providers_by_id

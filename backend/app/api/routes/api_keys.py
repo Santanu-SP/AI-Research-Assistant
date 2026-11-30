@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -11,7 +12,14 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import CurrentUser
+from app.core.errors import AppError
 from app.db.session import get_db
+from app.providers.model_catalog import (
+    LiveModelList,
+    get_live_models,
+    is_known_model,
+    pick_suggested_models,
+)
 from app.providers.ollama import probe_ollama_models
 from app.schemas.base import ApiSchema
 from app.services.auth import api_keys as api_key_service
@@ -63,6 +71,15 @@ class ProviderStatusItem(ApiSchema):
     default_model: str
     selected_model: str | None = None
     suggested_models: list[str] = Field(default_factory=list)
+    # Same models as suggested_models but in a fixed order (the saved choice is
+    # not moved to the front), so the picker chips don't jump around.
+    available_models: list[str] = Field(default_factory=list)
+    # "live" when the list came from the provider's list-models API just now
+    # (cached), "curated" when it is the built-in fallback list.
+    models_source: Literal["live", "curated"] = "curated"
+    server_default_model: str | None = None
+    # False when the saved model is no longer offered by the provider.
+    selected_model_available: bool | None = None
     is_local: bool = False
     available: bool = True
 
@@ -177,6 +194,14 @@ def _dedupe_models(candidates: list[str]) -> list[str]:
     return ordered
 
 
+def _live_model_lists(settings) -> dict[str, LiveModelList | None]:
+    """Look up every provider's current models at once (cached for hours)."""
+    provider_ids = [item[0] for item in _PROVIDER_CATALOG]
+    with ThreadPoolExecutor(max_workers=len(provider_ids)) as pool:
+        results = list(pool.map(lambda pid: get_live_models(pid, settings), provider_ids))
+    return dict(zip(provider_ids, results, strict=True))
+
+
 @router.get("", response_model=APIKeyListResponse)
 def list_api_keys(
     session: DatabaseSession,
@@ -209,6 +234,7 @@ def get_models_status(
     )
 
     user_models = api_key_service.get_user_provider_models(session, user.id)
+    live_lists = _live_model_lists(settings)
     providers: list[ProviderStatusItem] = []
     for provider_id, label, key_attr, model_attr in _PROVIDER_CATALOG:
         server_configured = bool(getattr(settings, key_attr, None))
@@ -216,11 +242,16 @@ def get_models_status(
         byok_configured = byok_rec is not None
         configured_default = str(getattr(settings, model_attr, ""))
         selected_model = user_models.get(provider_id)
+        live_models = live_lists.get(provider_id)
+        available_models = pick_suggested_models(
+            api_key_service.SUGGESTED_PROVIDER_MODELS.get(provider_id, []),
+            live_models,
+            server_default=configured_default,
+        )
         suggested_models = _dedupe_models(
             [
                 *([selected_model] if selected_model else []),
-                configured_default,
-                *api_key_service.SUGGESTED_PROVIDER_MODELS.get(provider_id, []),
+                *available_models,
             ]
         )
         providers.append(
@@ -234,6 +265,12 @@ def get_models_status(
                 default_model=selected_model or configured_default,
                 selected_model=selected_model,
                 suggested_models=suggested_models,
+                available_models=available_models,
+                models_source="live" if live_models is not None else "curated",
+                server_default_model=configured_default or None,
+                selected_model_available=(
+                    is_known_model(live_models, selected_model) if selected_model else None
+                ),
                 is_local=False,
                 available=True,
             )
@@ -260,6 +297,9 @@ def get_models_status(
             default_model=ollama_default,
             selected_model=ollama_selected,
             suggested_models=ollama_suggestions,
+            available_models=_dedupe_models([*installed_models, ollama_default]),
+            models_source="live" if installed_models else "curated",
+            server_default_model=active_model or settings.generation_model_name,
             is_local=True,
             available=local_available,
         )
@@ -345,10 +385,21 @@ def set_local_fallback(
 @router.post("/provider-model", response_model=ProviderModelSelectResponse)
 def set_provider_model(
     payload: ProviderModelSelectRequest,
+    request: Request,
     user: CurrentUser,
     session: DatabaseSession,
 ) -> ProviderModelSelectResponse:
     norm_provider = api_key_service.normalize_provider_name(payload.provider)
+    cleaned_model = (payload.model_name or "").strip()
+    if cleaned_model and norm_provider != "ollama":
+        live_models = get_live_models(norm_provider, request.app.state.settings)
+        if is_known_model(live_models, cleaned_model) is False:
+            raise AppError(
+                f"'{cleaned_model}' is not an available {norm_provider} model right now. "
+                "Pick one from the list or check the model ID.",
+                status_code=422,
+                code="model_not_available",
+            )
     selected = api_key_service.set_user_provider_model(
         session,
         user.id,
