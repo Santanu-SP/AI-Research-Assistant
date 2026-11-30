@@ -8,7 +8,6 @@ import { Send, RotateCcw, AlertTriangle, Info, Clock, Globe } from 'lucide-react
 import { ResearchProject } from '../../types/project';
 import {
   Citation,
-  ResearchDepth,
   ResearchQueryResponse,
   ResearchResponse,
 } from '../../types/research';
@@ -28,7 +27,7 @@ import { CitationPanel } from '../research/CitationPanel';
 import { ModelControlBar } from '../research/ModelControlBar';
 import { PrimaryButton } from '../common/PrimaryButton';
 import { LoadingOrb } from '../common/LoadingOrb';
-import { getDefaultModel } from '../../lib/defaultModel';
+import { useModelChoice } from '../../lib/defaultModel';
 import { loadFindOnline, saveFindOnline } from '../../lib/projectDiscovery';
 
 interface ProjectResearchPanelProps {
@@ -59,9 +58,14 @@ export const ProjectResearchPanel: React.FC<ProjectResearchPanelProps> = ({
   onOpenRun,
 }) => {
   const [question, setQuestion] = useState('');
-  const [researchDepth, setResearchDepth] = useState<ResearchDepth>('standard');
-  const [preferredProvider, setPreferredProvider] = useState<string | null>(() => getDefaultModel().provider);
-  const [modelOverride, setModelOverride] = useState<string | null>(() => getDefaultModel().model);
+  const {
+    provider: preferredProvider,
+    model: modelOverride,
+    effort: researchDepth,
+    setProvider: setPreferredProvider,
+    setModel: setModelOverride,
+    setEffort: setResearchDepth,
+  } = useModelChoice('standard');
   const [localFallbackEnabled, setLocalFallbackEnabled] = useState<boolean | undefined>(undefined);
   // "Also find sources online": off by default, remembered per project.
   const [findOnline, setFindOnline] = useState(() => loadFindOnline(project.id));

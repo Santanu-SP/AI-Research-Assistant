@@ -50,8 +50,9 @@ import { ProjectResearchPanel } from '../components/projects/ProjectResearchPane
 import { ResearchProgressPage } from '../pages/ResearchProgress';
 
 describe('ProjectResearchPanel & ResearchProgress fast-path UX', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     getModelsStatusMock.mockResolvedValue({
       local: {
         provider: 'ollama',
@@ -195,6 +196,19 @@ describe('ProjectResearchPanel & ResearchProgress fast-path UX', () => {
         ],
       },
     });
+    // Like the real server: a saved model shows up in the next status.
+    const baseStatus = await getModelsStatusMock();
+    const savedModels: Record<string, string | null> = {};
+    setProviderModelMock.mockImplementation(async (provider: string, model: string | null) => {
+      savedModels[provider] = model;
+      return { provider, selectedModel: model };
+    });
+    getModelsStatusMock.mockImplementation(async () => ({
+      ...baseStatus,
+      providers: baseStatus.providers.map((item: { id: string }) =>
+        item.id in savedModels ? { ...item, selectedModel: savedModels[item.id] } : item
+      ),
+    }));
     setLocalFallbackMock.mockImplementation(async (connected: boolean) => ({
       provider: 'ollama',
       available: true,
@@ -203,10 +217,6 @@ describe('ProjectResearchPanel & ResearchProgress fast-path UX', () => {
       configuredModel: 'qwen3.5:9b',
       activeModel: 'llama3.2:3b',
       installedModels: ['llama3.2:3b'],
-    }));
-    setProviderModelMock.mockImplementation(async (provider: string, modelName: string | null) => ({
-      provider,
-      selectedModel: modelName,
     }));
     saveKeyMock.mockResolvedValue({
       id: 'key-1',
@@ -338,7 +348,7 @@ describe('ProjectResearchPanel & ResearchProgress fast-path UX', () => {
     expect(within(creditsCard).getByText('Local Ollama (Local)')).toBeInTheDocument();
     expect(screen.queryByText(/active users/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add OpenAI key' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Select model gpt-4o' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Select model gpt-6.2-sol' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Specific model name'), {
       target: { value: 'gpt-4.1-mini' },
     });
@@ -365,9 +375,9 @@ describe('ProjectResearchPanel & ResearchProgress fast-path UX', () => {
     // Can also pick/override model inside Models dropdown via suggestion chip
     fireEvent.click(screen.getByRole('button', { name: 'New question' }));
     fireEvent.click(screen.getByRole('button', { name: 'Models' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Select model gpt-4o' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select model gpt-6.2-sol' }));
     await waitFor(() => {
-      expect(setProviderModelMock).toHaveBeenCalledWith('openai', 'gpt-4o');
+      expect(setProviderModelMock).toHaveBeenCalledWith('openai', 'gpt-6.2-sol');
     });
     fireEvent.change(screen.getByLabelText('Question'), {
       target: { value: 'Test suggested chip' },
@@ -379,7 +389,7 @@ describe('ProjectResearchPanel & ResearchProgress fast-path UX', () => {
         projectId: 'proj-1',
         researchDepth: 'deep',
         preferredProvider: 'openai',
-        modelOverride: 'gpt-4o',
+        modelOverride: 'gpt-6.2-sol',
         localFallbackEnabled: false,
       });
     });
