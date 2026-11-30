@@ -40,8 +40,9 @@ Rules:
 - If the evidence does not cover part of the question, end with a line starting \
 "Not covered in the sources:" that says clearly what is missing.
 - If sources disagree or offer competing perspectives, claims, numbers, or attributions, \
-explicitly highlight the contradiction and attribute each viewpoint to its respective source \
-(for example, "- **Competing accounts**: ... [S1][S2].").
+explicitly highlight the contradiction, state how many sources support each viewpoint, and \
+attribute each viewpoint to its respective source (for example, "- **Competing accounts**: \
+2 of 3 sources report X [S1][S2], while 1 source reports Y [S3].").
 - Compact Markdown tables (`| Column | Column |` with a `| --- | --- |` separator row) are \
 encouraged when comparing options, timelines, or structured attributes; cite sources on \
 each row or cell.
@@ -242,6 +243,8 @@ def build_grounding_prompt(
             attributes.append(f'paper_title="{_attribute(item.paper_title)}"')
         if item.publisher:
             attributes.append(f'publisher="{_attribute(item.publisher)}"')
+        if item.trust_tier:
+            attributes.append(f'trust_tier="{_attribute(item.trust_tier)}"')
         if item.year is not None:
             attributes.append(f'year="{item.year}"')
         if item.authors:
@@ -269,6 +272,23 @@ def build_grounding_prompt(
             "</report_memory>\n\n"
         )
 
+    unverified_docs = {
+        item.document_id for item in evidence if item.trust_tier == "unverified-web"
+    }
+    total_docs = {item.document_id for item in evidence}
+    unverified_notice = ""
+    if unverified_docs:
+        unverified_notice = (
+            f"\nUnverified web sources notice ({len(unverified_docs)} of {len(total_docs)} "
+            'source(s) have trust_tier="unverified-web"):\n'
+            "- State clearly upfront that part or all of the evidence comes from unverified web websites.\n"
+            "- Explicitly state how many websites/sources support each claim or figure "
+            '(for example, "2 of 3 websites state X [S1][S2], while 1 website states Y [S3]").\n'
+            "- Add a dedicated ### Source agreement and contradictions section (or compact comparison "
+            "table) showing what each website says, any contradictions between websites, and the exact "
+            "count of websites supporting each point with citations.\n"
+        )
+
     return f"""{GROUNDING_RULES}
 
 {memory_block}Question:
@@ -277,7 +297,7 @@ def build_grounding_prompt(
 </question>
 
 Answer format: {answer_format_hint(question, depth=research_depth, answer_style=answer_style)}
-
+{unverified_notice}
 Evidence (cite each block by its id, for example [{evidence[0].source_id if evidence else "S1"}]):
 {chr(10).join(blocks)}
 """

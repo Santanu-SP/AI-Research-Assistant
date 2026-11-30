@@ -25,6 +25,7 @@ class RetrievalCandidate(ApiSchema):
     doi: str | None
     url: str | None = None
     publisher: str | None = None
+    trust_tier: str | None = None
     year: int | None = None
     page: int | None
     page_end: int | None = None

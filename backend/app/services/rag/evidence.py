@@ -71,6 +71,7 @@ class EvidenceBuilder:
                     doi=candidate.doi,
                     url=candidate.url,
                     publisher=candidate.publisher,
+                    trust_tier=candidate.trust_tier,
                     year=candidate.year,
                     page=candidate.page,
                     page_end=candidate.page_end,

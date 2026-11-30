@@ -282,6 +282,16 @@ def _plain_answer(answer: str) -> str:
 
 
 def _report_source_type(item) -> SourceType:
+    trust_tier = (getattr(item, "trust_tier", None) or "").strip().lower()
+    if trust_tier == "peer-reviewed":
+        return SourceType.PEER_REVIEWED
+    if trust_tier == "preprint":
+        return SourceType.PREPRINT
+    if trust_tier == "official-documentation":
+        return SourceType.OFFICIAL_DOCUMENTATION
+    if trust_tier == "unverified-web":
+        return SourceType.TECHNICAL_REPORT
+
     doc_source = getattr(item, "source_type", None)
     publisher = (getattr(item, "publisher", None) or "").lower()
     if "arxiv" in publisher:
@@ -441,12 +451,19 @@ def _report_payload(
         raw_url = getattr(citation, "url", None) or (
             f"https://doi.org/{citation.doi}" if citation.doi else None
         )
+        raw_publisher = getattr(item, "publisher", None)
+        if (getattr(item, "trust_tier", None) or "") == "unverified-web":
+            base_pub = (raw_publisher or "").strip()
+            if base_pub and "unverified" not in base_pub.lower():
+                raw_publisher = f"{base_pub} (unverified web)"
+            elif not base_pub:
+                raw_publisher = "Unverified web"
         source_payloads.append(
             {
                 "id": source_uuid,
                 "number": source_number,
                 "title": _truncate_str(citation.paper_title, 500),
-                "publisher": _truncate_str(getattr(item, "publisher", None), 200),
+                "publisher": _truncate_str(raw_publisher, 200),
                 "authors": raw_authors,
                 "year": safe_year,
                 "url": _truncate_str(raw_url, 2048),
@@ -511,29 +528,60 @@ def _select_diverse_discovery_candidates(
     *,
     scope: str,
 ) -> list:
-    """Interleave scholarly, encyclopedia, and news hits when ``scope == 'all'``."""
+    """Interleave scholarly, encyclopedia, news, and web hits when ``scope == 'all'``."""
     if scope != "all" or len(items) <= 1:
         return list(items)
 
-    news_items = [item for item in items if item.provider == "news"]
+    unverified_web_items = [
+        item for item in items if getattr(item, "trust_tier", None) == "unverified-web"
+    ]
+    verified_web_items = [
+        item
+        for item in items
+        if item.provider == "web" and getattr(item, "trust_tier", None) != "unverified-web"
+    ]
+    news_items = [
+        item
+        for item in items
+        if item.provider == "news" and getattr(item, "trust_tier", None) != "unverified-web"
+    ]
     wiki_items = [
         item
         for item in items
-        if item.provider == "wikipedia" and (not item.publisher or item.publisher == "Wikipedia")
+        if item.provider == "wikipedia"
+        and (not item.publisher or item.publisher == "Wikipedia")
+        and getattr(item, "trust_tier", None) != "unverified-web"
     ]
-    scholarly_items = [item for item in items if item.provider not in {"wikipedia", "news"}]
+    scholarly_items = [
+        item
+        for item in items
+        if item.provider not in {"wikipedia", "news", "web"}
+        and getattr(item, "trust_tier", None) != "unverified-web"
+    ]
 
+    buckets = (
+        (scholarly_items, wiki_items, news_items, verified_web_items)
+        if scholarly_items
+        else (verified_web_items, news_items, wiki_items)
+    )
     ordered: list = []
     seen_ids: set[str] = set()
-    max_len = max(len(news_items), len(wiki_items), len(scholarly_items))
+    max_len = max((len(bucket) for bucket in buckets), default=0)
     for index in range(max_len):
-        for bucket in (scholarly_items, wiki_items, news_items):
+        for bucket in buckets:
             if index < len(bucket):
                 cand = bucket[index]
                 if cand.candidate_id not in seen_ids:
                     seen_ids.add(cand.candidate_id)
                     ordered.append(cand)
     for cand in items:
+        if (
+            getattr(cand, "trust_tier", None) != "unverified-web"
+            and cand.candidate_id not in seen_ids
+        ):
+            seen_ids.add(cand.candidate_id)
+            ordered.append(cand)
+    for cand in unverified_web_items:
         if cand.candidate_id not in seen_ids:
             seen_ids.add(cand.candidate_id)
             ordered.append(cand)
@@ -552,17 +600,20 @@ def discover_documents(
 ) -> list[UUID]:
     """Search the trusted providers, import the best diverse matches and return their ids."""
     from app.services.discovery import providers as discovery_providers
+    from app.services.discovery import query_rewrite
     from app.services.discovery import service as discovery_service
 
+    plan = query_rewrite.rewrite_discovery_query(query, settings=settings)
     search_result = discovery_service.search_and_annotate(
         session,
         user_id=user_id,
-        query=query,
+        query=plan.search_query,
         scope=scope,
         limit=settings.discovery_max_results,
         project_id=project_id,
         settings=settings,
         strict_relevance=True,
+        intent=plan.intent,
     )
     if not search_result.items:
         detail = (
@@ -718,17 +769,20 @@ def discover_project_sources(
     the new files plus the matching files the project already had.
     """
     from app.services.discovery import providers as discovery_providers
+    from app.services.discovery import query_rewrite
     from app.services.discovery import service as discovery_service
 
+    plan = query_rewrite.rewrite_discovery_query(query, settings=settings)
     search_result = discovery_service.search_and_annotate(
         session,
         user_id=user_id,
-        query=query,
+        query=plan.search_query,
         scope=scope,
         limit=settings.discovery_max_results,
         project_id=project_id,
         settings=settings,
         strict_relevance=True,
+        intent=plan.intent,
     )
     if not search_result.items:
         detail = (

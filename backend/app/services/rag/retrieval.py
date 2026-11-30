@@ -491,6 +491,8 @@ def retrieve(
         canonical_meta = document.canonical_metadata or {}
         raw_publisher = canonical_meta.get("publisher") if isinstance(canonical_meta, dict) else None
         publisher = str(raw_publisher).strip() if raw_publisher else None
+        raw_trust_tier = canonical_meta.get("trust_tier") if isinstance(canonical_meta, dict) else None
+        trust_tier = str(raw_trust_tier).strip() if raw_trust_tier else None
         score = _hybrid_score(item.chunk.id, vector_ranks, keyword_ranks, rrf_k=rrf_k)
         result.append(
             RetrievalCandidate(
@@ -505,6 +507,7 @@ def retrieve(
                 doi=document.doi,
                 url=document.source_url,
                 publisher=publisher,
+                trust_tier=trust_tier,
                 year=document.publication_year,
                 page=item.chunk.page,
                 page_end=item.chunk.page_end,
