@@ -13,6 +13,7 @@ import { PrimaryButton } from '../common/PrimaryButton';
 import { useDocumentLibrary } from '../../hooks/useDocumentLibrary';
 import { useDocumentActions } from '../../hooks/useDocumentActions';
 import { useToast } from '../../app/ToastContext';
+import { PreparingBadge } from '../documents/IngestionStatus';
 
 interface ProjectSourcesPanelProps {
   project: ResearchProject;
@@ -87,12 +88,19 @@ export const ProjectSourcesPanel: React.FC<ProjectSourcesPanelProps> = ({
         </div>
 
         {!isLoading && !error && total > 0 && (
-          <p className="text-xs tabular-nums text-ink-muted sm:ml-1" aria-live="polite">
-            {searching
-              ? `${total} match${total === 1 ? '' : 'es'}`
-              : [`${total} file${total === 1 ? '' : 's'}`, preparingCount > 0 && `${preparingCount} preparing`]
-                .filter(Boolean)
-                .join(' · ')}
+          <p
+            className="flex items-center gap-2 text-xs tabular-nums text-ink-muted sm:ml-1"
+            role="status"
+            aria-live="polite"
+          >
+            {searching ? (
+              `${total} match${total === 1 ? '' : 'es'}`
+            ) : (
+              <>
+                <span>{`${total} file${total === 1 ? '' : 's'}`}</span>
+                <PreparingBadge count={preparingCount} />
+              </>
+            )}
           </p>
         )}
 
