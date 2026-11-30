@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 import logging
 
@@ -45,7 +45,7 @@ def create_app(app_settings: Settings | None = None) -> FastAPI:
     realtime_hub = RealtimeHub()
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
         active_settings.validate_production_startup()
         if active_settings.app_environment != "test":
             try:
