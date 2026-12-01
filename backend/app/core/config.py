@@ -191,19 +191,23 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = None
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model_name: str = "openrouter/free"
-    groq_llm_model_name: str = "llama-3.3-70b-versatile"
+    groq_llm_model_name: str = "openai/gpt-oss-120b"
     openai_api_key: str | None = None
     openai_base_url: str = "https://api.openai.com/v1"
-    openai_model_name: str = "gpt-4o-mini"
+    openai_model_name: str = "gpt-6-luna"
     claude_api_key: str | None = None
     claude_base_url: str = "https://api.anthropic.com/v1"
-    claude_model_name: str = "claude-3-5-haiku-latest"
+    claude_model_name: str = "claude-haiku-5-5"
     grok_api_key: str | None = None
     grok_base_url: str = "https://api.x.ai/v1"
-    grok_model_name: str = "grok-3-mini-fast"
+    grok_model_name: str = "grok-4.3"
     vultr_api_key: str | None = None
     vultr_base_url: str = "https://api.vultrinference.com/v1"
     vultr_model_name: str = "deepseek-v4.1-flash-1017"
+    # Model picker: ask each provider which models exist (free list call),
+    # cached for this many hours. Off in tests.
+    model_catalog_live_enabled: bool = True
+    model_catalog_cache_hours: float = Field(default=6.0, ge=0.1, le=48.0)
     llm_circuit_breaker_threshold: int = Field(default=3, ge=1, le=20)
     llm_circuit_breaker_cooldown_seconds: float = Field(default=60.0, ge=1.0, le=3600.0)
     llm_daily_token_quota_per_provider: int = Field(default=250_000, ge=1000)

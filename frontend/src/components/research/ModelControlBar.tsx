@@ -2,8 +2,11 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  CircleAlert,
+  CircleCheck,
   Cpu,
   KeyRound,
+  Loader2,
   Plug,
   PlugZap,
   RefreshCw,
@@ -19,7 +22,7 @@ import {
 import { apiErrorMessage } from '../../services/api';
 import { useSessionDataCache } from '../../app/SessionDataCacheContext';
 import { ResearchDepth } from '../../types/research';
-import { SUGGESTED_MODELS_BY_PROVIDER } from '../../lib/modelCatalog';
+import { modelIdProblem, SUGGESTED_MODELS_BY_PROVIDER } from '../../lib/modelCatalog';
 import {
   creditToneClasses,
   formatCompactTokens,
@@ -30,6 +33,52 @@ import {
 } from '../../lib/modelCredits';
 
 const MODELS_STATUS_CACHE_TTL_MS = 15_000;
+const MODEL_NOTICE_MS = 4_000;
+
+type ModelNotice = { kind: 'success' | 'info' | 'error'; text: string };
+
+/** The model a provider actually runs with: the saved choice, else its default. */
+const providerCurrentModel = (item: ProviderStatusItem | null | undefined): string | null => {
+  if (!item) return null;
+  if (item.selectedModel) return item.selectedModel;
+  if (item.defaultModel && item.defaultModel !== 'local') return item.defaultModel;
+  return null;
+};
+
+/** Copy of the status with one provider's saved model changed (for instant UI updates). */
+const withProviderModel = (
+  data: ModelsStatusResponse,
+  providerId: string,
+  model: string | null
+): ModelsStatusResponse => {
+  const providers = data.providers.map((item) => {
+    if (item.id !== providerId) return item;
+    const fallback = item.serverDefaultModel ?? item.defaultModel;
+    return {
+      ...item,
+      selectedModel: model,
+      defaultModel: model ?? fallback,
+      selectedModelAvailable: model ? true : null,
+    };
+  });
+  const usage = data.usage
+    ? {
+        ...data.usage,
+        providerCredits: (data.usage.providerCredits ?? []).map((credit) =>
+          credit.provider === providerId
+            ? {
+                ...credit,
+                modelName:
+                  model ??
+                  providers.find((item) => item.id === providerId)?.defaultModel ??
+                  credit.modelName,
+              }
+            : credit
+        ),
+      }
+    : data.usage;
+  return { ...data, providers, usage };
+};
 
 export interface ModelControlBarProps {
   depth: ResearchDepth;
@@ -72,7 +121,7 @@ const FALLBACK_PROVIDER_CATALOG: ProviderStatusItem[] = [
     configuredServer: false,
     configuredByok: false,
     configured: false,
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-120b',
     isLocal: false,
     available: true,
   },
@@ -82,7 +131,7 @@ const FALLBACK_PROVIDER_CATALOG: ProviderStatusItem[] = [
     configuredServer: false,
     configuredByok: false,
     configured: false,
-    defaultModel: 'gpt-4o-mini',
+    defaultModel: 'gpt-6-luna',
     isLocal: false,
     available: true,
   },
@@ -92,7 +141,7 @@ const FALLBACK_PROVIDER_CATALOG: ProviderStatusItem[] = [
     configuredServer: false,
     configuredByok: false,
     configured: false,
-    defaultModel: 'claude-3-5-haiku-latest',
+    defaultModel: 'claude-haiku-5-5',
     isLocal: false,
     available: true,
   },
@@ -102,7 +151,7 @@ const FALLBACK_PROVIDER_CATALOG: ProviderStatusItem[] = [
     configuredServer: false,
     configuredByok: false,
     configured: false,
-    defaultModel: 'grok-3-mini-fast',
+    defaultModel: 'grok-4.3',
     isLocal: false,
     available: true,
   },
@@ -266,7 +315,15 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
   const [keyProvider, setKeyProvider] = useState<string>('auto');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [specificModelInput, setSpecificModelInput] = useState('');
-  const [savingModel, setSavingModel] = useState(false);
+  // Model being saved right now (chip spinner / "Saving…" button).
+  const [savingModelName, setSavingModelName] = useState<string | null>(null);
+  const savingModel = savingModelName !== null;
+  const savingRef = useRef(false);
+  // Bumped whenever a model is saved: status answers to requests sent
+  // before that are out of date and must not undo the new choice.
+  const saveEpochRef = useRef(0);
+  const [modelNotice, setModelNotice] = useState<ModelNotice | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
   const [savingKey, setSavingKey] = useState(false);
   const [keyMessage, setKeyMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(
     null
@@ -279,6 +336,33 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
   localFallbackRef.current = localFallbackEnabled;
   const onLocalFallbackChangeRef = useRef(onLocalFallbackChange);
   onLocalFallbackChangeRef.current = onLocalFallbackChange;
+  const preferredProviderRef = useRef(preferredProvider);
+  preferredProviderRef.current = preferredProvider;
+  const modelOverrideRef = useRef(modelOverride);
+  modelOverrideRef.current = modelOverride;
+  const onModelOverrideChangeRef = useRef(onModelOverrideChange);
+  onModelOverrideChangeRef.current = onModelOverrideChange;
+
+  const showModelNotice = useCallback((notice: ModelNotice | null) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setModelNotice(notice);
+    if (notice && notice.kind !== 'error') {
+      noticeTimerRef.current = window.setTimeout(() => {
+        setModelNotice(null);
+        noticeTimerRef.current = null;
+      }, MODEL_NOTICE_MS);
+    }
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    },
+    []
+  );
 
   const applyModelsStatus = useCallback(
     (data: ModelsStatusResponse) => {
@@ -287,6 +371,16 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
       cache?.setModelsStatus(data);
       if (localFallbackRef.current === undefined) {
         onLocalFallbackChangeRef.current(Boolean(data.local.available && data.local.connected));
+      }
+      // The server keeps the chosen model per provider; follow it so this
+      // picker never shows a different model than the one that will run
+      // (for example after choosing a model in Settings or another tab).
+      const activeProvider = preferredProviderRef.current;
+      if (activeProvider && !savingRef.current) {
+        const item = data.providers?.find((entry) => entry.id === activeProvider);
+        if (item && (item.selectedModel ?? null) !== (modelOverrideRef.current ?? null)) {
+          onModelOverrideChangeRef.current?.(item.selectedModel ?? null);
+        }
       }
     },
     [cache]
@@ -297,9 +391,12 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
       if (options?.live) {
         setRefreshingCredits(true);
       }
+      const epoch = saveEpochRef.current;
       try {
         const data = await byokService.getModelsStatus(options);
-        applyModelsStatus(data);
+        if (epoch === saveEpochRef.current) {
+          applyModelsStatus(data);
+        }
       } catch {
         // Keep graceful static catalog when status endpoint is unavailable (e.g. offline/tests)
       } finally {
@@ -323,10 +420,11 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
     }
 
     let cancelled = false;
+    const epoch = saveEpochRef.current;
     byokService
       .getModelsStatus()
       .then((data) => {
-        if (!cancelled) {
+        if (!cancelled && epoch === saveEpochRef.current) {
           applyModelsStatus(data);
         }
       })
@@ -440,19 +538,21 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
     }
   };
 
-  const getSuggestionsForProvider = (providerId: string): string[] => {
+  // Chips keep a fixed order, so the one you click stays where it is and
+  // simply turns "selected". A custom model that isn't listed goes first.
+  const getSuggestionsForProvider = (providerId: string, activeModel: string | null): string[] => {
     const providerItem = providers.find((item) => item.id === providerId);
     const raw =
-      providerItem?.suggestedModels && providerItem.suggestedModels.length > 0
-        ? providerItem.suggestedModels
-        : SUGGESTED_MODELS_BY_PROVIDER[providerId] ?? [];
+      providerItem?.availableModels && providerItem.availableModels.length > 0
+        ? providerItem.availableModels
+        : providerItem?.suggestedModels && providerItem.suggestedModels.length > 0
+          ? providerItem.suggestedModels
+          : SUGGESTED_MODELS_BY_PROVIDER[providerId] ?? [];
     const seen = new Set<string>();
     const deduped: string[] = [];
+    const listed = raw.map((item) => item.trim());
     for (const candidate of [
-      ...(providerItem?.selectedModel ? [providerItem.selectedModel] : []),
-      ...(providerItem?.defaultModel && providerItem.defaultModel !== 'local'
-        ? [providerItem.defaultModel]
-        : []),
+      ...(activeModel && !listed.includes(activeModel) ? [activeModel] : []),
       ...raw,
     ]) {
       const cleaned = candidate.trim();
@@ -471,25 +571,99 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
         ? null
         : providers.find((item) => item.id === providerId)?.selectedModel ?? null;
     onModelOverrideChange?.(nextSavedModel);
-    setSpecificModelInput(nextSavedModel ?? '');
+    setSpecificModelInput('');
+    showModelNotice(null);
     if (closeMenu) {
       setModelsOpen(false);
     }
   };
 
-  const handleApplySpecificModel = async (providerId: string, rawModel: string | null) => {
+  const handleApplySpecificModel = async (
+    providerId: string,
+    rawModel: string | null,
+    source: 'chip' | 'input' | 'reset' = 'chip'
+  ) => {
+    if (savingRef.current) return;
     const cleaned = rawModel?.trim() || null;
+    const providerItem = providers.find((item) => item.id === providerId);
+    const providerLabel = providerItem?.label ?? providerId;
+
+    if (cleaned) {
+      const problem = modelIdProblem(providerId, cleaned);
+      if (problem) {
+        showModelNotice({ kind: 'error', text: problem });
+        return;
+      }
+    }
+
+    const currentModel =
+      preferredProvider === providerId
+        ? modelOverride ?? providerCurrentModel(providerItem)
+        : null;
+    if (cleaned && cleaned === currentModel && providerItem?.selectedModel === cleaned) {
+      if (source === 'input') setSpecificModelInput('');
+      showModelNotice({ kind: 'info', text: `${cleaned} is already selected for ${providerLabel}.` });
+      return;
+    }
+
+    // Remember everything so a failed save can be undone.
+    const previous = {
+      provider: preferredProvider,
+      model: modelOverride,
+      status,
+    };
+
+    // Show the new choice everywhere straight away.
+    saveEpochRef.current += 1;
+    savingRef.current = true;
+    setSavingModelName(cleaned ?? '');
+    showModelNotice(null);
     onPreferredProviderChange(providerId);
     onModelOverrideChange?.(cleaned);
-    setSpecificModelInput(cleaned ?? '');
-    setSavingModel(true);
+    if (status) {
+      const optimistic = withProviderModel(status, providerId, cleaned);
+      setStatus(optimistic);
+      cache?.setModelsStatus(optimistic);
+    }
+
     try {
-      await byokService.setProviderModel(providerId, cleaned);
-      await refreshModelsStatus();
-    } catch {
-      // Request-level modelOverride still applies even if status persistence is unavailable
+      const saved = await byokService.setProviderModel(providerId, cleaned);
+      const savedModel = saved?.selectedModel ?? cleaned;
+      if (savedModel !== cleaned) {
+        onModelOverrideChange?.(savedModel);
+      }
+      if (source === 'input') setSpecificModelInput('');
+      const shownModel =
+        savedModel ?? providerItem?.serverDefaultModel ?? providerCurrentModel(providerItem);
+      showModelNotice({
+        kind: 'success',
+        text: savedModel
+          ? `Model selected: ${providerLabel} · ${savedModel}`
+          : `Back to the default ${providerLabel} model${shownModel ? ` (${shownModel})` : ''}`,
+      });
+      savingRef.current = false;
+      // Every open picker, the Settings page and the credits refresh from here.
+      window.dispatchEvent(new Event('models-usage:refresh'));
+    } catch (error) {
+      savingRef.current = false;
+      onPreferredProviderChange(previous.provider);
+      onModelOverrideChange?.(previous.model);
+      if (previous.status) {
+        setStatus(previous.status);
+        cache?.setModelsStatus(previous.status);
+      }
+      showModelNotice({
+        kind: 'error',
+        text: apiErrorMessage(
+          error,
+          cleaned
+            ? `Couldn’t switch to ${cleaned}. Your previous model is still selected.`
+            : 'Couldn’t reset the model. Your previous model is still selected.'
+        ),
+      });
     } finally {
-      setSavingModel(false);
+      savingRef.current = false;
+      setSavingModelName(null);
     }
   };
 
@@ -550,10 +724,14 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
     preferredProvider !== null
       ? providers.find((item) => item.id === preferredProvider) ?? null
       : null;
+  // One value drives the header, the trigger button, the provider row and the chips.
   const effectiveSelectedModel =
     preferredProvider !== null
-      ? modelOverride ?? selectedProviderItem?.selectedModel ?? null
+      ? modelOverride ?? providerCurrentModel(selectedProviderItem)
       : null;
+  const hasSavedChoice = Boolean(modelOverride ?? selectedProviderItem?.selectedModel);
+  const typedModel = specificModelInput.trim();
+  const typedIsActive = Boolean(typedModel) && typedModel === effectiveSelectedModel && hasSavedChoice;
 
   const openKeyPopover = (providerChoice?: string) => {
     if (providerChoice) {
@@ -835,65 +1013,158 @@ export const ModelControlBar: React.FC<ModelControlBarProps> = ({
                         <span className="text-[11px] font-medium text-ink">
                           Model for {selectedProviderItem?.label ?? preferredProvider}
                         </span>
-                        {effectiveSelectedModel ? (
+                        {hasSavedChoice ? (
                           <button
                             type="button"
                             disabled={savingModel}
-                            onClick={() => void handleApplySpecificModel(preferredProvider, null)}
-                            className="cursor-pointer text-[10.5px] text-ink-muted transition-colors hover:text-ink"
+                            onClick={() => void handleApplySpecificModel(preferredProvider, null, 'reset')}
+                            className="cursor-pointer text-[10.5px] text-ink-muted transition-colors hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             Reset default
                           </button>
                         ) : null}
                       </div>
-                      <div className="flex flex-wrap gap-1">
-                        {getSuggestionsForProvider(preferredProvider).map((modelName) => {
+                      {effectiveSelectedModel ? (
+                        <div
+                          className="flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10.5px]"
+                          aria-label="Model in use"
+                        >
+                          {savingModel ? (
+                            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-ink-muted" aria-hidden="true" />
+                          ) : (
+                            <CircleCheck className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                          )}
+                          <span className="text-ink-muted">{savingModel ? 'Switching to' : 'In use'}</span>
+                          <span className="min-w-0 truncate font-medium text-ink" data-testid="model-in-use">
+                            {effectiveSelectedModel}
+                          </span>
+                          {!hasSavedChoice ? (
+                            <span className="shrink-0 text-ink-muted">(default)</span>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {selectedProviderItem?.selectedModel &&
+                      selectedProviderItem.selectedModelAvailable === false &&
+                      !savingModel ? (
+                        <p className="flex items-start gap-1 text-[10.5px] text-amber-700 dark:text-amber-300">
+                          <CircleAlert className="mt-px h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>
+                            {selectedProviderItem.selectedModel} is no longer offered by{' '}
+                            {selectedProviderItem.label}. Pick another model below.
+                          </span>
+                        </p>
+                      ) : null}
+                      <div className="flex flex-wrap gap-1" role="group" aria-label={`${selectedProviderItem?.label ?? preferredProvider} models`}>
+                        {getSuggestionsForProvider(preferredProvider, effectiveSelectedModel).map((modelName) => {
                           const active = effectiveSelectedModel === modelName;
+                          const saving = savingModelName === modelName;
                           return (
                             <button
                               key={modelName}
                               type="button"
                               disabled={savingModel}
+                              aria-pressed={active}
                               aria-label={`Select model ${modelName}`}
+                              title={active ? `${modelName} is selected` : `Use ${modelName}`}
                               onClick={() =>
-                                void handleApplySpecificModel(preferredProvider, modelName)
+                                active && hasSavedChoice
+                                  ? showModelNotice({
+                                      kind: 'info',
+                                      text: `${modelName} is already selected for ${selectedProviderItem?.label ?? preferredProvider}.`,
+                                    })
+                                  : void handleApplySpecificModel(preferredProvider, modelName)
                               }
-                              className={`cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                              className={`inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] transition-colors disabled:cursor-wait ${
                                 active
-                                  ? 'bg-solid text-on-solid'
-                                  : 'border border-line bg-subtle text-ink-soft hover:border-line-strong hover:text-ink'
+                                  ? 'bg-solid font-medium text-on-solid ring-2 ring-emerald-500/40'
+                                  : 'border border-line bg-subtle text-ink-soft hover:border-line-strong hover:text-ink disabled:opacity-60'
                               }`}
                             >
+                              {saving ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : active ? (
+                                <Check className="h-3 w-3" aria-hidden="true" />
+                              ) : null}
                               {modelName}
                             </button>
                           );
                         })}
                       </div>
+                      {selectedProviderItem?.modelsSource === 'live' ? (
+                        <p className="text-[10px] text-ink-muted">
+                          Current models from {selectedProviderItem.label}&apos;s live model list.
+                        </p>
+                      ) : null}
                       <div className="flex items-center gap-1.5">
                         <input
                           type="text"
                           aria-label="Specific model name"
+                          aria-invalid={modelNotice?.kind === 'error' ? true : undefined}
                           value={specificModelInput}
-                          onChange={(e) => setSpecificModelInput(e.target.value)}
+                          disabled={savingModel}
+                          onChange={(e) => {
+                            setSpecificModelInput(e.target.value);
+                            if (modelNotice?.kind === 'error') showModelNotice(null);
+                          }}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              void handleApplySpecificModel(preferredProvider, specificModelInput);
+                              if (!typedModel || typedIsActive) return;
+                              void handleApplySpecificModel(preferredProvider, specificModelInput, 'input');
                             }
                           }}
                           placeholder="Or type custom model ID"
-                          className="h-7 min-w-0 flex-1 rounded border border-line bg-subtle px-2 text-[11px] text-ink placeholder:text-ink-muted outline-none focus:border-accent"
+                          className={`h-7 min-w-0 flex-1 rounded border bg-subtle px-2 text-[11px] text-ink placeholder:text-ink-muted outline-none disabled:opacity-60 ${
+                            modelNotice?.kind === 'error' ? 'border-danger focus:border-danger' : 'border-line focus:border-accent'
+                          }`}
                         />
                         <button
                           type="button"
-                          disabled={savingModel || !specificModelInput.trim()}
+                          disabled={savingModel || !typedModel || typedIsActive}
                           onClick={() =>
-                            void handleApplySpecificModel(preferredProvider, specificModelInput)
+                            void handleApplySpecificModel(preferredProvider, specificModelInput, 'input')
                           }
-                          className="h-7 shrink-0 cursor-pointer rounded bg-solid px-2 text-[11px] font-medium text-on-solid transition-colors hover:bg-solid-hover disabled:cursor-not-allowed disabled:opacity-50"
+                          className={`inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed ${
+                            typedIsActive
+                              ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-solid text-on-solid hover:bg-solid-hover disabled:opacity-50'
+                          }`}
                         >
-                          Use model
+                          {savingModel && savingModelName === typedModel ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              Saving…
+                            </>
+                          ) : typedIsActive ? (
+                            <>
+                              <Check className="h-3 w-3" aria-hidden="true" />
+                              Selected
+                            </>
+                          ) : (
+                            'Use model'
+                          )}
                         </button>
+                      </div>
+                      <div aria-live="polite" role="status" className="min-h-0">
+                        {modelNotice ? (
+                          <p
+                            className={`flex items-start gap-1 rounded px-2 py-1 text-[10.5px] font-medium ${
+                              modelNotice.kind === 'error'
+                                ? 'bg-danger-soft text-danger'
+                                : modelNotice.kind === 'success'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-subtle text-ink-soft'
+                            }`}
+                            data-testid="model-notice"
+                          >
+                            {modelNotice.kind === 'error' ? (
+                              <CircleAlert className="mt-px h-3 w-3 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <CircleCheck className="mt-px h-3 w-3 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{modelNotice.text}</span>
+                          </p>
+                        ) : null}
                       </div>
                       {selectedProviderItem && !selectedProviderItem.configured && !selectedProviderItem.isLocal ? (
                         <div className="flex items-center justify-between gap-2 border-t border-line pt-1.5 text-[10.5px]">

@@ -92,6 +92,13 @@ export interface ProviderStatusItem {
   defaultModel: string;
   selectedModel?: string | null;
   suggestedModels?: string[];
+  /** Same models as suggestedModels in a fixed order (choice not moved first). */
+  availableModels?: string[];
+  /** "live" = list came from the provider's own model list; "curated" = built-in fallback. */
+  modelsSource?: 'live' | 'curated';
+  serverDefaultModel?: string | null;
+  /** false when the saved model is no longer offered by the provider. */
+  selectedModelAvailable?: boolean | null;
   isLocal: boolean;
   available: boolean;
 }

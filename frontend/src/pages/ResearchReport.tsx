@@ -23,7 +23,7 @@ import {
 } from '../types/report';
 import type { RealtimeEventEnvelope } from '../types/collaboration';
 import { ResearchDepth } from '../types/research';
-import { getDefaultModel } from '../lib/defaultModel';
+import { useModelChoice } from '../lib/defaultModel';
 import { shortcutLabel } from '../lib/shortcuts';
 import { prettyModelName, redactSecrets } from '../lib/modelErrors';
 import { ApiError, apiErrorMessage } from '../services/api';
@@ -102,8 +102,14 @@ export const ResearchReportPage: React.FC = () => {
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [researchDepth, setResearchDepth] = useState<ResearchDepth>('quick');
-  const [preferredProvider, setPreferredProvider] = useState<string | null>(() => getDefaultModel().provider);
-  const [modelOverride, setModelOverride] = useState<string | null>(() => getDefaultModel().model);
+  // Follow-ups share the model choice with every other picker; their effort
+  // stays separate (quick by default) so short questions answer fast.
+  const {
+    provider: preferredProvider,
+    model: modelOverride,
+    setProvider: setPreferredProvider,
+    setModel: setModelOverride,
+  } = useModelChoice();
   const [localFallbackEnabled, setLocalFallbackEnabled] = useState<boolean | undefined>(undefined);
   const [selectedSourceNumber, setSelectedSourceNumber] = useState<number>(1);
   const [isMobileSourcesOpen, setIsMobileSourcesOpen] = useState(false);

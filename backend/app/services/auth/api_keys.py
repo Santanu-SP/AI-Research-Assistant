@@ -39,11 +39,17 @@ PROVIDER_ALIASES: dict[str, str] = {
     "xai": "grok",
 }
 
+# Curated, known-good chat models per provider (checked November 2026).
+# The picker shows the ones the provider still lists (see
+# app.providers.model_catalog); this list is the fallback when that lookup
+# isn't possible.
 SUGGESTED_PROVIDER_MODELS: dict[str, list[str]] = {
     "gemini": [
-        "gemini-flash-lite-latest",
-        "gemini-3.5-flash-lite",
         "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
         "gemini-2.5-pro",
     ],
     "groq": [
@@ -52,39 +58,40 @@ SUGGESTED_PROVIDER_MODELS: dict[str, list[str]] = {
         "openai/gpt-oss-20b",
     ],
     "openai": [
-        "gpt-4o-mini",
-        "gpt-4o",
-        "gpt-4.1-mini",
-        "o3-mini",
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
     ],
     "claude": [
-        "claude-3-5-haiku-latest",
-        "claude-sonnet-4-20250514",
-        "claude-3-7-sonnet-latest",
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
     ],
     "grok": [
-        "grok-3-mini-fast",
-        "grok-3-mini",
-        "grok-3",
+        "grok-4.3",
+        "grok-4.7",
+        "grok-4.20-0309-non-reasoning",
     ],
     "openrouter": [
         "openrouter/free",
-        "meta-llama/llama-3.3-70b-instruct:free",
-        "google/gemini-2.5-flash",
+        "google/gemma-4-31b-it:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
     ],
     "cerebras": [
         "gpt-oss-120b",
-        "llama-3.3-70b",
-        "llama3.1-8b",
+        "qwen-3.8-27b",
     ],
     "mistral": [
-        "mistral-small-4",
         "mistral-small-latest",
+        "mistral-medium-latest",
         "mistral-large-latest",
     ],
     "vultr": [
         "deepseek-v4.1-flash-1017",
         "glm-5.3-flash",
+        "qwen3.8-flash-next",
         "minimax-m3.1-flash",
         "mimo-v2.6-flash",
     ],

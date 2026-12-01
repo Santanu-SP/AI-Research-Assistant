@@ -4,7 +4,7 @@ import { ResearchDepth } from '../../types/research';
 import { LoadingOrb } from '../common/LoadingOrb';
 import { ModelControlBar } from './ModelControlBar';
 import { shortcutLabel } from '../../lib/shortcuts';
-import { getDefaultModel } from '../../lib/defaultModel';
+import { useModelChoice } from '../../lib/defaultModel';
 
 interface ResearchComposerProps {
   initialPrompt?: string;
@@ -38,9 +38,14 @@ export const ResearchComposer: React.FC<ResearchComposerProps> = ({
   onBlockedAttempt,
 }) => {
   const [prompt, setPrompt] = useState(initialPrompt);
-  const [depth, setDepth] = useState<ResearchDepth>('standard');
-  const [preferredProvider, setPreferredProvider] = useState<string | null>(() => getDefaultModel().provider);
-  const [modelOverride, setModelOverride] = useState<string | null>(() => getDefaultModel().model);
+  const {
+    provider: preferredProvider,
+    model: modelOverride,
+    effort: depth,
+    setProvider: setPreferredProvider,
+    setModel: setModelOverride,
+    setEffort: setDepth,
+  } = useModelChoice('standard');
   const [localFallbackEnabled, setLocalFallbackEnabled] = useState<boolean | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [loadingMessageIndex, setLoadingMessageIndex] = useState(0);
